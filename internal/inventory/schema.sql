@@ -32,3 +32,13 @@ CREATE UNIQUE INDEX IF NOT EXISTS reservations_idem
 
 -- Lets the expiry job find overdue holds without scanning old reservations.
 CREATE INDEX IF NOT EXISTS reservations_held ON reservations (expires_at) WHERE status = 'HELD';
+
+-- Lets the restock report read only recent sales.
+CREATE INDEX IF NOT EXISTS reservations_created ON reservations (created_at);
+
+-- Where each store is, to find the nearest one that has a product.
+CREATE TABLE IF NOT EXISTS stores (
+    store_id text             PRIMARY KEY,
+    lat      double precision NOT NULL CHECK (lat BETWEEN -90 AND 90),
+    lng      double precision NOT NULL CHECK (lng BETWEEN -180 AND 180)
+);

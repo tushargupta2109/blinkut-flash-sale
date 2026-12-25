@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/httpx"
@@ -20,6 +21,8 @@ func Handler(store *Store, batcher *Batcher, token string, log *slog.Logger) htt
 	api.HandleFunc("PUT /internal/stock", h.setStock)
 	api.HandleFunc("GET /internal/stock/{store}/{product}", h.getStock)
 	api.HandleFunc("POST /internal/reservations", h.reserve)
+	api.HandleFunc("POST /internal/reservations/nearest", h.reserveNearest)
+	api.HandleFunc("GET /internal/restock", h.restock)
 	api.HandleFunc("GET /internal/reservations/{id}", h.byID(store.GetReservation))
 	api.HandleFunc("POST /internal/reservations/{id}/confirm", h.byID(batcher.Confirm))
 	api.HandleFunc("POST /internal/reservations/{id}/release", h.byID(batcher.Release))
@@ -77,6 +80,40 @@ func (h *handler) reserve(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.batcher.Reserve(r.Context(), in.SKU, ReserveRequest{UserID: in.UserID, Qty: in.Qty, Key: key})
 	h.reply(w, r, http.StatusCreated, res, err)
+}
+
+// reserveNearest starts from a place, or from a store, such as one that is sold out.
+func (h *handler) reserveNearest(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SKU
+		Lat    *float64 `json:"lat"`
+		Lng    *float64 `json:"lng"`
+		UserID string   `json:"user_id"`
+		Qty    int64    `json:"qty"`
+	}
+	if !httpx.ReadJSON(w, r, &in) {
+		return
+	}
+	hasPlace := in.Lat != nil && in.Lng != nil && math.Abs(*in.Lat) <= 90 && math.Abs(*in.Lng) <= 180
+	if in.ProductID == "" || in.UserID == "" || in.Qty < 1 || in.Qty > maxQty || hasPlace == (in.StoreID != "") {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "product_id, a qty from 1 to 100, and either lat and lng or a store_id are required")
+		return
+	}
+	var from Place
+	var err error
+	if hasPlace {
+		from = Place{*in.Lat, *in.Lng}
+	} else if from, err = h.store.StorePlace(r.Context(), in.StoreID); err != nil {
+		h.reply(w, r, 0, nil, err)
+		return
+	}
+	res, err := h.batcher.ReserveNearest(r.Context(), from, in.ProductID, ReserveRequest{UserID: in.UserID, Qty: in.Qty})
+	h.reply(w, r, http.StatusCreated, res, err)
+}
+
+func (h *handler) restock(w http.ResponseWriter, r *http.Request) {
+	list, err := h.store.Restock(r.Context(), r.URL.Query().Get("store_id"))
+	h.reply(w, r, http.StatusOK, map[string]any{"suggestions": list}, err)
 }
 
 func (h *handler) byID(do func(context.Context, string) (Reservation, error)) http.HandlerFunc {

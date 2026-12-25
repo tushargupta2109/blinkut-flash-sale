@@ -96,6 +96,8 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /api/notifications", g.user(g.notifications))
 	mux.HandleFunc("GET /api/waiting-room/{ticket}", g.user(g.waitingPlace))
 	mux.HandleFunc("POST /api/cart/reserve", g.user(g.reserve))
+	mux.HandleFunc("POST /api/cart/reserve-nearest", g.user(g.reserveNearest))
+	mux.HandleFunc("GET /api/ops/restock", g.user(g.restock))
 	mux.HandleFunc("POST /api/checkout", g.user(g.postCheckout))
 	mux.HandleFunc("GET /api/orders/{id}", g.user(g.getOrder))
 	mux.HandleFunc("POST /api/payments/webhook", g.webhook)
@@ -190,6 +192,22 @@ func (g *Gateway) reserve(w http.ResponseWriter, r *http.Request, userID string)
 		httpx.WriteError(w, http.StatusConflict, "sold_out", "sold out")
 		return
 	}
+	leave, ok := g.admit(w, r, product, userID)
+	if !ok {
+		return
+	}
+	defer leave()
+	status, answer := g.pass(w, r, g.inventory, "/internal/reservations", map[string]any{
+		"store_id": in.StoreID, "product_id": in.ProductID, "qty": in.Qty, "user_id": userID,
+	})
+	if status == http.StatusConflict && errorCode(answer) == "sold_out" {
+		g.gone.mark(product, time.Now())
+	}
+}
+
+// admit lets a buyer in, or answers with a place in line. The caller must call leave
+// when the purchase is done.
+func (g *Gateway) admit(w http.ResponseWriter, r *http.Request, product, userID string) (leave func(), ok bool) {
 	if p, ok := g.room.enter(product, r.Header.Get(ticketHeader), userID, time.Now()); !ok {
 		refused.WithLabelValues("waiting_room").Inc()
 		w.Header().Set("Retry-After", strconv.Itoa(p.RetryAfter))
@@ -197,21 +215,42 @@ func (g *Gateway) reserve(w http.ResponseWriter, r *http.Request, userID string)
 			"error": "waiting_room", "message": "you are in line; try again with your ticket in " + ticketHeader,
 			"ticket": p.Ticket, "position": p.Position, "retry_after": p.RetryAfter,
 		})
-		return
+		return nil, false
 	}
 	select {
 	case g.reserves <- struct{}{}:
-		defer func() { <-g.reserves }()
+		return func() { <-g.reserves }, true
 	default:
 		tryLater(w, "busy", "too many people are buying right now")
+		return nil, false
+	}
+}
+
+// reserveNearest holds units in the closest store that has them.
+func (g *Gateway) reserveNearest(w http.ResponseWriter, r *http.Request, userID string) {
+	var in struct {
+		StoreID   id       `json:"store_id"`
+		Lat       *float64 `json:"lat"`
+		Lng       *float64 `json:"lng"`
+		ProductID id       `json:"product_id"`
+		Qty       int64    `json:"qty"`
+	}
+	if !httpx.ReadJSON(w, r, &in) {
 		return
 	}
-	status, answer := g.pass(w, r, g.inventory, "/internal/reservations", map[string]any{
-		"store_id": in.StoreID, "product_id": in.ProductID, "qty": in.Qty, "user_id": userID,
-	})
-	if status == http.StatusConflict && errorCode(answer) == "sold_out" {
-		g.gone.mark(product, time.Now())
+	leave, ok := g.admit(w, r, "nearest/"+productKey("", in.ProductID), userID)
+	if !ok {
+		return
 	}
+	defer leave()
+	r.Header.Del("Idempotency-Key") // a repeat may pick another store, so a key cannot work here
+	g.pass(w, r, g.inventory, "/internal/reservations/nearest", map[string]any{
+		"store_id": in.StoreID, "lat": in.Lat, "lng": in.Lng, "product_id": in.ProductID, "qty": in.Qty, "user_id": userID,
+	})
+}
+
+func (g *Gateway) restock(w http.ResponseWriter, r *http.Request, _ string) {
+	g.pass(w, r, g.inventory, "/internal/restock?store_id="+url.QueryEscape(r.URL.Query().Get("store_id")), nil)
 }
 
 const ticketHeader = "X-Queue-Ticket"

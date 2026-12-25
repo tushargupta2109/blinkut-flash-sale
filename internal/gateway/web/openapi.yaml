@@ -66,6 +66,64 @@ paths:
                 allOf:
                   - $ref: "#/components/schemas/Error"
                   - $ref: "#/components/schemas/Place"
+  /api/cart/reserve-nearest:
+    post:
+      summary: Hold units in the closest store that has them
+      description: |
+        Looks up to 10 km around a place, or around a store. Pay for the hold as usual.
+        There is no Idempotency-Key here. An extra hold expires after 5 minutes.
+      parameters: [{ name: X-Queue-Ticket, in: header, schema: { type: string } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [product_id, qty]
+              description: Send either lat and lng, or a store_id.
+              properties:
+                product_id: { type: string }
+                qty: { type: integer, minimum: 1, maximum: 100 }
+                lat: { type: number, example: 12.97 }
+                lng: { type: number, example: 77.59 }
+                store_id: { type: string }
+      responses:
+        "201":
+          description: Held
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Reservation"
+                  - { type: object, properties: { distance_km: { type: number } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "429": { $ref: "#/components/responses/TryLater" }
+  /api/ops/restock:
+    get:
+      summary: Products that will run out within an hour, most urgent first
+      parameters: [{ name: store_id, in: query, schema: { type: string }, description: Only this store }]
+      responses:
+        "200":
+          description: At most 50 suggestions, from the sales of the last 30 minutes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  suggestions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        store_id: { type: string }
+                        product_id: { type: string }
+                        available: { type: integer }
+                        sold_recently: { type: integer }
+                        sold_per_hour: { type: number }
+                        minutes_left: { type: number }
+                        suggested_units: { type: integer, description: Enough for the next hour }
   /api/waiting-room/{ticket}:
     get:
       summary: Your place in line

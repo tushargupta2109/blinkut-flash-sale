@@ -42,6 +42,10 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; margin:12px 0 
   <h2>Your orders</h2>
   <ol id="orders"><li>Nothing yet.</li></ol>
 
+  <h2>What to restock</h2>
+  <p>Products that will run out within an hour, judged by the sales of the last 30 minutes.</p>
+  <ol id="restock"><li>Loading.</li></ol>
+
   <h2>Ask what went wrong</h2>
   <form id="ask"><label for="question" hidden>Question</label><input id="question" value="Were there any errors in the last 15 minutes?" maxlength="500"><button>Ask</button></form>
   <pre id="answer" aria-live="polite"></pre>
@@ -77,9 +81,8 @@ async function showProducts() {
   body.products.sort((a, b) => a.product_id.localeCompare(b.product_id, 'en', { numeric: true }));
   $('products').replaceChildren(...body.products.map(p => {
     const card = el('div', '', 'product');
-    const buy = el('button', 'Buy one');
-    buy.disabled = !p.in_stock;
-    buy.setAttribute('aria-label', 'Buy one ' + p.name);
+    const buy = el('button', p.in_stock ? 'Buy one' : 'Buy from nearest store');
+    buy.setAttribute('aria-label', buy.textContent + ': ' + p.name);
     buy.onclick = () => order(asked, p);
     card.append(el('strong', p.name), el('span', '₹' + p.price / 100), el('span', p.in_stock ? p.available + ' left' : 'Sold out', 'left'), buy);
     return card;
@@ -94,29 +97,43 @@ async function order(storeID, p) {
   try {
     say('holding one for you');
     let held, ticket = '';
+    const path = p.in_stock ? '/api/cart/reserve' : '/api/cart/reserve-nearest';
     while (true) {
-      held = await api('POST', '/api/cart/reserve', { store_id: storeID, product_id: p.product_id, qty: 1 }, ticket ? { 'X-Queue-Ticket': ticket } : {});
+      held = await api('POST', path, { store_id: storeID, product_id: p.product_id, qty: 1 }, ticket ? { 'X-Queue-Ticket': ticket } : {});
       if (held.status !== 429) break;
       ticket = held.body.ticket || ticket;
       say(held.body.position ? `you are number ${held.body.position} in line` : 'busy, trying again');
       await sleep(held.body.retry_after || 1);
     }
-    if (held.status === 409) return say('sold out', 'bad');
+    if (held.status === 409) return say(p.in_stock ? 'sold out' : 'sold out in every store within 10 km', 'bad');
     if (held.status !== 201) return say(held.body.message, 'bad');
     showProducts();
 
-    say('held for you, now paying');
+    const from = p.in_stock ? '' : ` from ${held.body.store_id}, ${held.body.distance_km.toFixed(1)} km away`;
+    say(`held for you${from}, now paying`);
     const paid = await api('POST', '/api/checkout', { reservation_id: held.body.reservation_id }, { 'Idempotency-Key': held.body.reservation_id });
     if (paid.status > 201) return say(paid.body.message, 'bad');
     for (let i = 0; i < 180; i++) {
       const { status, body } = await api('GET', '/api/orders/' + paid.body.id);
       const what = { CREATED: 'asking for the payment', AWAITING_PAYMENT: 'waiting for the payment', PAID: 'paid, confirming the stock',
         CONFIRMED: 'confirmed', CANCELLING: 'cancelling', CANCELLED: 'cancelled, nothing was charged', REFUNDING: 'refunding', REFUNDED: 'refunded' }[body.status];
-      if (status === 200) say(`${what} (${paid.body.id})`, body.status === 'CONFIRMED' ? 'good' : '');
+      if (status === 200) say(`${what}${from} (${paid.body.id})`, body.status === 'CONFIRMED' ? 'good' : '');
       if (['CONFIRMED', 'CANCELLED', 'REFUNDED'].includes(body.status)) return;
       await sleep(1);
     }
   } catch { say('the connection failed; if a unit was held, it is released after 5 minutes', 'bad'); }
+}
+
+async function showRestock() {
+  const { status, body } = await api('GET', '/api/ops/restock');
+  if (status !== 200) return;
+  const lines = body.suggestions.slice(0, 5).map(s => {
+    const line = el('li', '');
+    line.append(el('strong', `${s.store_id}, ${s.product_id}: `),
+      `send ${s.suggested_units} units. ${s.available} left, selling ${s.sold_per_hour} an hour.`);
+    return line;
+  });
+  $('restock').replaceChildren(...(lines.length ? lines : [el('li', 'Nothing is running out.')]));
 }
 
 $('pick').onsubmit = e => { e.preventDefault(); store = $('store').value.trim() || 'store-1'; showProducts(); };
@@ -132,6 +149,8 @@ $('ask').onsubmit = async e => {
   button.disabled = false;
 };
 showProducts().catch(() => {});
+showRestock().catch(() => {});
+setInterval(() => { if (!document.hidden) showRestock().catch(() => {}); }, 15000);
 setInterval(() => { if (!document.hidden) showProducts().catch(() => {}); }, 3000);
 </script>
 </body>

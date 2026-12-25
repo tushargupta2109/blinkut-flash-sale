@@ -116,10 +116,26 @@ func (s *Store) SetStock(ctx context.Context, sku SKU, units int64) (Stock, erro
 }
 
 // SeedDemo fills an empty database with the sale from the brief: 20 products in 500
-// stores, 50,000 units in all. It does nothing if there is any stock already.
+// stores, 50,000 units in all. It adds no stock if there is any already.
+//
+// The stores are made up: 50 in each of 10 cities, in a spiral up to 12 km from the
+// centre. 137.5 degrees between two stores spreads them evenly.
 func (s *Store) SeedDemo(ctx context.Context) (int64, error) {
 	var added int64
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO stores (store_id, lat, lng)
+			SELECT 'store-' || (city - 1) * 50 + n,
+				lat + 12 * sqrt(n / 50.0) * sind(n * 137.5) / 111.2,
+				lng + 12 * sqrt(n / 50.0) * cosd(n * 137.5) / (111.2 * cosd(lat))
+			FROM generate_series(1, 50) n, (VALUES
+				(1, 12.97, 77.59), (2, 28.61, 77.21), (3, 19.08, 72.88), (4, 17.39, 78.49), (5, 13.08, 80.27),
+				(6, 18.52, 73.86), (7, 22.57, 88.36), (8, 23.02, 72.57), (9, 26.91, 75.79), (10, 26.85, 80.95)
+			) AS cities (city, lat, lng)
+			ON CONFLICT DO NOTHING`)
+		if err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO stock (store_id, product_id, total, available, reserved, sold, version)
 			SELECT 'store-' || s, 'p' || p, 5, 5, 0, 0, 1
