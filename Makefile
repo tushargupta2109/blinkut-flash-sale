@@ -3,10 +3,13 @@ export
 
 TEST_DB = postgres://blinkut:blinkut@localhost:5433/postgres?sslmode=disable
 
-.PHONY: up down test inventory
+.PHONY: up down test inventory checkout payments
 
 up: ## start the local database
 	docker compose up -d --wait
+	@for db in checkout payments; do \
+		docker compose exec -T postgres psql -qtA -U blinkut -d postgres -c "SELECT 1 FROM pg_database WHERE datname = '$$db'" | grep -q 1 \
+		|| docker compose exec -T postgres createdb -U blinkut $$db; done
 
 down: ## stop it, keeping the data
 	docker compose down
@@ -16,3 +19,9 @@ test: up ## run every test, each against its own empty database
 
 inventory: ## run the inventory service
 	go run ./cmd/inventory
+
+checkout: ## run the checkout service
+	go run ./cmd/checkout
+
+payments: ## run the mock payment provider
+	go run ./cmd/payments

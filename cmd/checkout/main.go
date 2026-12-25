@@ -1,0 +1,48 @@
+// Command checkout runs the checkout service and its saga workers.
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/app"
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/checkout"
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/httpx"
+)
+
+// Every product costs the same in the flash sale: 99 rupees.
+const unitPricePaise = 9900
+
+func main() { app.Main("checkout", run) }
+
+func run(ctx context.Context, log *slog.Logger) error {
+	var env app.Env
+	dbURL := env.Required("CHECKOUT_DATABASE_URL")
+	token := env.Required("INTERNAL_TOKEN")
+	inventoryURL := env.Required("INVENTORY_URL")
+	paymentsURL := env.Required("PAYMENTS_URL")
+	addr := env.String("CHECKOUT_ADDR", ":8083")
+	cfg := checkout.Config{
+		UnitPrice:     unitPricePaise,
+		PaymentWindow: env.Duration("PAYMENT_WINDOW", 2*time.Minute),
+		WebhookSecret: env.Required("PAYMENT_WEBHOOK_SECRET"),
+	}
+	if env.Err != nil {
+		return env.Err
+	}
+	db, err := pgxpool.New(context.Background(), dbURL)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	svc := checkout.New(db, httpx.NewClient(inventoryURL, token), httpx.NewClient(paymentsURL, token), cfg, log)
+	if err := svc.Migrate(ctx); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	go svc.Run(ctx)
+	return app.Serve(ctx, addr, svc.Handler(token), log)
+}
