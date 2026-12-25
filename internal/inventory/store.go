@@ -127,7 +127,10 @@ func (s *Store) GetReservation(ctx context.Context, id string) (Reservation, err
 type ReserveRequest struct {
 	UserID string
 	Qty    int64
+	Key    string // optional; repeating a key returns the first reservation
 }
+
+type idemKey struct{ user, key string }
 
 type ReserveResult struct {
 	Reservation Reservation
@@ -146,9 +149,18 @@ func (s *Store) ReserveBatch(ctx context.Context, sku SKU, reqs []ReserveRequest
 
 		// We hold the lock, so nobody else can change st while we share it out.
 		expires := time.Now().Add(s.ttl).UTC().Truncate(time.Microsecond)
-		var ids, users []string
+		seen, err := findByKey(ctx, tx, sku, reqs)
+		if err != nil {
+			return err
+		}
+		var ids, users, keys []string
 		var qtys []int64
 		for i, r := range reqs {
+			k := idemKey{r.UserID, r.Key}
+			if first, ok := seen[k]; ok && r.Key != "" {
+				results[i].Reservation = first
+				continue
+			}
 			if r.Qty > st.Available {
 				results[i].Err = ErrSoldOut
 				continue
@@ -159,17 +171,19 @@ func (s *Store) ReserveBatch(ctx context.Context, sku SKU, reqs []ReserveRequest
 			results[i].Reservation = Reservation{
 				ID: id, SKU: sku, UserID: r.UserID, Qty: r.Qty, Status: Held, ExpiresAt: expires,
 			}
-			ids, users, qtys = append(ids, id), append(users, r.UserID), append(qtys, r.Qty)
+			seen[k] = results[i].Reservation // the same key may be in this batch twice
+			ids, users, keys = append(ids, id), append(users, r.UserID), append(keys, r.Key)
+			qtys = append(qtys, r.Qty)
 		}
 		if len(ids) == 0 {
 			return nil
 		}
 
 		_, err = tx.Exec(ctx, `
-			INSERT INTO reservations (id, store_id, product_id, user_id, qty, status, expires_at)
-			SELECT id, $1, $2, user_id, qty, 'HELD', $3
-			FROM unnest($4::text[], $5::text[], $6::bigint[]) AS r (id, user_id, qty)`,
-			sku.StoreID, sku.ProductID, expires, ids, users, qtys)
+			INSERT INTO reservations (id, store_id, product_id, user_id, qty, idem_key, status, expires_at)
+			SELECT id, $1, $2, user_id, qty, NULLIF(key, ''), 'HELD', $3
+			FROM unnest($4::text[], $5::text[], $6::bigint[], $7::text[]) AS r (id, user_id, qty, key)`,
+			sku.StoreID, sku.ProductID, expires, ids, users, qtys, keys)
 		if err != nil {
 			return err
 		}
@@ -180,6 +194,36 @@ func (s *Store) ReserveBatch(ctx context.Context, sku SKU, reqs []ReserveRequest
 		return nil, err
 	}
 	return results, nil
+}
+
+// findByKey returns the reservations that these requests already made earlier. It
+// runs under the stock lock, so a repeat cannot slip in between check and insert.
+func findByKey(ctx context.Context, tx pgx.Tx, sku SKU, reqs []ReserveRequest) (map[idemKey]Reservation, error) {
+	seen := make(map[idemKey]Reservation)
+	var users, keys []string
+	for _, r := range reqs {
+		if r.Key != "" {
+			users, keys = append(users, r.UserID), append(keys, r.Key)
+		}
+	}
+	if len(keys) == 0 {
+		return seen, nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT r.id, r.user_id, r.idem_key, r.qty, r.status, r.expires_at
+		FROM reservations r JOIN unnest($3::text[], $4::text[]) AS k (user_id, key)
+			ON r.user_id = k.user_id AND r.idem_key = k.key
+		WHERE r.store_id = $1 AND r.product_id = $2`, sku.StoreID, sku.ProductID, users, keys)
+	if err != nil {
+		return nil, err
+	}
+	r := Reservation{SKU: sku}
+	var key string
+	_, err = pgx.ForEachRow(rows, []any{&r.ID, &r.UserID, &key, &r.Qty, &r.Status, &r.ExpiresAt}, func() error {
+		seen[idemKey{r.UserID, key}] = r
+		return nil
+	})
+	return seen, err
 }
 
 // Confirm turns a hold into a sale, after payment. Confirming twice is safe.

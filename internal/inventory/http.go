@@ -70,7 +70,12 @@ func (h *handler) reserve(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "store_id, product_id, user_id and a qty from 1 to 100 are required")
 		return
 	}
-	res, err := h.batcher.Reserve(r.Context(), in.SKU, ReserveRequest{UserID: in.UserID, Qty: in.Qty})
+	key := r.Header.Get("Idempotency-Key")
+	if len(key) > 200 {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "Idempotency-Key is longer than 200 characters")
+		return
+	}
+	res, err := h.batcher.Reserve(r.Context(), in.SKU, ReserveRequest{UserID: in.UserID, Qty: in.Qty, Key: key})
 	h.reply(w, r, http.StatusCreated, res, err)
 }
 

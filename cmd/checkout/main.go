@@ -17,6 +17,9 @@ import (
 // Every product costs the same in the flash sale: 99 rupees.
 const unitPricePaise = 9900
 
+// Shorter than a saga step, so a step can fail and be retried in good order.
+const callTimeout = 3 * time.Second
+
 func main() { app.Main("checkout", run) }
 
 func run(ctx context.Context, log *slog.Logger) error {
@@ -39,7 +42,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return err
 	}
 	defer db.Close()
-	svc := checkout.New(db, httpx.NewClient(inventoryURL, token), httpx.NewClient(paymentsURL, token), cfg, log)
+	svc := checkout.New(db, httpx.NewClient(inventoryURL, token, callTimeout), httpx.NewClient(paymentsURL, token, callTimeout), cfg, log)
 	if err := svc.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}

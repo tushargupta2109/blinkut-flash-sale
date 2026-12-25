@@ -72,7 +72,7 @@ func start(t *testing.T, holdTTL, payWindow time.Duration) *system {
 	paySrv := httptest.NewServer(pay.Handler(token))
 	s.paymentsURL = paySrv.URL
 
-	svc := checkout.New(checkoutDB, httpx.NewClient(invSrv.URL, token), httpx.NewClient(paySrv.URL, token),
+	svc := checkout.New(checkoutDB, httpx.NewClient(invSrv.URL, token, 3*time.Second), httpx.NewClient(paySrv.URL, token, 3*time.Second),
 		checkout.Config{UnitPrice: price, PaymentWindow: payWindow, WebhookSecret: secret}, log)
 	must(t, svc.Migrate(ctx))
 	checkoutHandler.Store(svc.Handler(token))

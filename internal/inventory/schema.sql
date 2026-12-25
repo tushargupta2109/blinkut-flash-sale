@@ -25,5 +25,10 @@ CREATE TABLE IF NOT EXISTS reservations (
     FOREIGN KEY (store_id, product_id) REFERENCES stock (store_id, product_id)
 );
 
+-- The Idempotency-Key a customer sent, if any. The same key gives the same hold.
+ALTER TABLE reservations ADD COLUMN IF NOT EXISTS idem_key text;
+CREATE UNIQUE INDEX IF NOT EXISTS reservations_idem
+    ON reservations (store_id, product_id, user_id, idem_key) WHERE idem_key IS NOT NULL;
+
 -- Lets the expiry job find overdue holds without scanning old reservations.
 CREATE INDEX IF NOT EXISTS reservations_held ON reservations (expires_at) WHERE status = 'HELD';

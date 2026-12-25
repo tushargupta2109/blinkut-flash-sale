@@ -51,13 +51,13 @@ type Client struct {
 	http        *http.Client
 }
 
-func NewClient(base, token string) *Client {
+func NewClient(base, token string, timeout time.Duration) *Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	// The default keeps only 2 idle connections per host, which would mean a new
 	// connection for almost every call during a rush.
 	transport.MaxIdleConnsPerHost = 256
 	transport.MaxIdleConns = 512
-	return &Client{base: base, token: token, http: &http.Client{Timeout: 3 * time.Second, Transport: transport}}
+	return &Client{base: base, token: token, http: &http.Client{Timeout: timeout, Transport: transport}}
 }
 
 // StatusError is an answer other than 2xx. Code is the "error" field of the body.
@@ -68,37 +68,47 @@ type StatusError struct {
 
 func (e *StatusError) Error() string { return fmt.Sprintf("status %d (%s)", e.Status, e.Code) }
 
-// Do sends in as JSON and decodes the answer into out. Either may be nil.
-func (c *Client) Do(ctx context.Context, method, path string, in, out any) error {
-	var body io.Reader
-	if in != nil {
-		raw, err := json.Marshal(in)
-		if err != nil {
-			return err
-		}
-		body = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, body)
+// Raw sends a body as it is and returns the answer, whatever its status. An error
+// means that there was no answer.
+func (c *Client) Raw(ctx context.Context, method, path string, header http.Header, body []byte) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, method, c.base+path, bytes.NewReader(body))
 	if err != nil {
-		return err
+		return 0, nil, err
+	}
+	for name, values := range header {
+		req.Header[name] = values
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
 	res, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
 	defer res.Body.Close()
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 1<<20))
+	return res.StatusCode, raw, err
+}
+
+// Do sends in as JSON and decodes the answer into out. Either may be nil. A status
+// other than 2xx is a StatusError.
+func (c *Client) Do(ctx context.Context, method, path string, in, out any) error {
+	var body []byte
+	if in != nil {
+		var err error
+		if body, err = json.Marshal(in); err != nil {
+			return err
+		}
+	}
+	status, raw, err := c.Raw(ctx, method, path, nil, body)
 	if err != nil {
 		return err
 	}
-	if res.StatusCode/100 != 2 {
+	if status/100 != 2 {
 		var e struct {
 			Error string `json:"error"`
 		}
 		json.Unmarshal(raw, &e) //nolint:errcheck // an unreadable body leaves the code empty
-		return &StatusError{Status: res.StatusCode, Code: e.Error}
+		return &StatusError{Status: status, Code: e.Error}
 	}
 	if out == nil {
 		return nil

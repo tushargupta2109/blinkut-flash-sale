@@ -237,3 +237,27 @@ func TestFullQueueAnswersBusy(t *testing.T) {
 		t.Fatalf("got %v, want ErrBusy", err)
 	}
 }
+
+// A retried reserve must return the first hold, both within a batch and later.
+func TestSameKeyHoldsOnce(t *testing.T) {
+	s := newStore(t, time.Minute)
+	sku := newSKU(t, s, 10)
+	reqs := []ReserveRequest{{"u1", 1, "a"}, {"u1", 1, "a"}, {"u1", 1, "b"}, {"u2", 1, "a"}, {"u1", 1, ""}, {"u1", 1, ""}}
+	first, err := s.ReserveBatch(t.Context(), sku, reqs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again, err := s.ReserveBatch(t.Context(), sku, reqs[:4])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first[0].Reservation.ID != first[1].Reservation.ID {
+		t.Fatal("the same key in one batch made two holds")
+	}
+	for i := range again {
+		if again[i].Reservation.ID != first[i].Reservation.ID {
+			t.Fatalf("request %d got a new hold when repeated", i)
+		}
+	}
+	wantStock(t, s, sku, 5, 5, 0) // a, b, u2's a, and two without a key
+}
