@@ -106,6 +106,10 @@ func (b Bus) Consume(ctx context.Context, group, topic string, handle Handler, l
 		// We save our position ourselves, and only after the work is done.
 		kgo.DisableAutoCommit(),
 		kgo.BlockRebalanceOnPoll(),
+		// After a crash the broker keeps our events for the dead consumer until this
+		// time has passed. The default of 45 seconds would leave product pages old.
+		kgo.SessionTimeout(10*time.Second),
+		kgo.HeartbeatInterval(2*time.Second),
 	)
 	if err != nil {
 		return err
@@ -175,49 +179,65 @@ func (b Bus) handleOne(ctx context.Context, cl *kgo.Client, r *kgo.Record, handl
 // ReadAll gives handle every event that is in the topic now, from the very first,
 // and then returns. It does not touch any consumer group.
 func (b Bus) ReadAll(ctx context.Context, topic string, handle Handler) (int, error) {
+	count := 0
+	err := b.read(ctx, topic, func(int32) int64 { return 0 }, func(r *kgo.Record) error {
+		err := handle(ctx, r.Value)
+		var p permanent
+		if err != nil && !errors.As(err, &p) {
+			return err
+		}
+		count++
+		return nil
+	})
+	return count, err
+}
+
+// read gives each every record that is in the topic now. In each partition it starts at
+// the offset that from returns, or at the first record if that is later.
+func (b Bus) read(ctx context.Context, topic string, from func(int32) int64, each func(*kgo.Record) error) error {
 	probe, err := b.Client()
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer probe.Close()
 	name := b.Topic(topic)
 	adm := kadm.NewClient(probe)
 	starts, err := adm.ListStartOffsets(ctx, name)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	ends, err := adm.ListEndOffsets(ctx, name)
 	if err != nil {
-		return 0, err
+		return err
 	}
 	if err := errors.Join(starts.Error(), ends.Error()); err != nil {
-		return 0, err
+		return err
 	}
-	from := map[int32]kgo.Offset{}
+	begin := map[int32]kgo.Offset{}
 	left := map[int32]int64{} // partition -> the offset to stop at
 	ends.Each(func(e kadm.ListedOffset) {
-		if s, ok := starts.Lookup(name, e.Partition); ok && s.Offset < e.Offset {
-			from[e.Partition] = kgo.NewOffset().At(s.Offset)
+		s, ok := starts.Lookup(name, e.Partition)
+		if at := max(s.Offset, from(e.Partition)); ok && at < e.Offset {
+			begin[e.Partition] = kgo.NewOffset().At(at)
 			left[e.Partition] = e.Offset
 		}
 	})
 	if len(left) == 0 {
-		return 0, nil
+		return nil
 	}
-	cl, err := b.Client(kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{name: from}))
+	cl, err := b.Client(kgo.ConsumePartitions(map[string]map[int32]kgo.Offset{name: begin}))
 	if err != nil {
-		return 0, err
+		return err
 	}
 	defer cl.Close()
 
-	count := 0
 	for len(left) > 0 {
 		fetches := cl.PollFetches(ctx)
 		if ctx.Err() != nil {
-			return count, ctx.Err()
+			return ctx.Err()
 		}
 		if err := fetches.Err(); err != nil {
-			return count, err
+			return err
 		}
 		for _, r := range fetches.Records() {
 			end, ok := left[r.Partition]
@@ -225,17 +245,15 @@ func (b Bus) ReadAll(ctx context.Context, topic string, handle Handler) (int, er
 				continue
 			}
 			// Compaction may have removed the event at end-1, but only because the same
-			// key has a newer one. So an event at or past that point always comes.
+			// key has a newer one. So an event at or past that point always comes, and it
+			// must be handled too.
 			if r.Offset >= end-1 {
 				delete(left, r.Partition)
 			}
-			err := handle(ctx, r.Value)
-			var p permanent
-			if err != nil && !errors.As(err, &p) {
-				return count, err
+			if err := each(r); err != nil {
+				return err
 			}
-			count++
 		}
 	}
-	return count, nil
+	return nil
 }

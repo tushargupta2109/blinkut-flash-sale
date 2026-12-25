@@ -67,3 +67,11 @@ An event that can never be handled, such as one that is not valid JSON, moves to
 `dead-letters` unchanged. Its headers `topic` and `error` say where it came from and what
 was wrong. An event that fails for a passing reason, such as a database that is down, is
 tried again and never skipped.
+
+On the server, in `deploy/`:
+
+```sh
+docker compose exec notifier /app/deadletters list     # show them
+docker compose exec notifier /app/deadletters resend   # after a fix, handle them again
+docker compose exec notifier /app/deadletters skip     # mark them as done without sending
+```

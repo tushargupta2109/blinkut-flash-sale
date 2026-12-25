@@ -3,6 +3,7 @@ package e2e
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -45,7 +46,7 @@ func newBus(t *testing.T) events.Bus {
 		defer cancel()
 		adm := kadm.NewClient(cl)
 		adm.DeleteTopics(ctx, bus.Topic(events.Stock), bus.Topic(events.Orders), bus.Topic(events.DeadLetters)) //nolint:errcheck
-		adm.DeleteGroups(ctx, bus.Prefix+"catalog", bus.Prefix+"notifier")                                      //nolint:errcheck
+		adm.DeleteGroups(ctx, bus.Prefix+"catalog", bus.Prefix+"notifier", bus.Prefix+"dead-letters-done")      //nolint:errcheck
 	})
 	return bus
 }
@@ -254,4 +255,47 @@ func TestConsumerCrashLosesNothing(t *testing.T) {
 		}, log)
 	})
 	eventually(t, "every event was handled", func() bool { mu.Lock(); defer mu.Unlock(); return len(seen) == total })
+}
+
+// An event fails because of a bug in the consumer. After the fix it is sent again.
+func TestDeadLettersCanBeSentAgain(t *testing.T) {
+	t.Parallel()
+	bus, log := newBus(t), slog.New(slog.DiscardHandler)
+	var fixed atomic.Bool
+	var handled atomic.Int64
+	send(t, bus, events.Orders, "o1", "first", "second")
+	background(t, func(ctx context.Context) {
+		bus.Consume(ctx, "notifier", events.Orders, func(_ context.Context, v []byte) error { //nolint:errcheck
+			if !fixed.Load() {
+				return events.Permanent(errors.New("a bug"))
+			}
+			handled.Add(1)
+			return nil
+		}, log)
+	})
+	var letters []events.DeadLetter
+	eventually(t, "both are dead letters", func() bool {
+		var err error
+		letters, err = bus.DeadLetters(t.Context())
+		must(t, err)
+		return len(letters) == 2
+	})
+	if l := letters[0]; l.Topic != events.Orders || l.Key != "o1" || string(l.Value) != "first" || l.Error != "a bug" {
+		t.Fatalf("dead letter is %+v", l)
+	}
+
+	fixed.Store(true)
+	for _, l := range letters {
+		must(t, bus.Resend(t.Context(), l))
+	}
+	must(t, bus.FinishDeadLetters(t.Context(), letters))
+	eventually(t, "both were handled", func() bool { return handled.Load() == 2 })
+	letters, err := bus.DeadLetters(t.Context())
+	must(t, err)
+	if len(letters) != 0 {
+		t.Fatalf("%d dead letters are still waiting", len(letters))
+	}
+	if bus.Resend(t.Context(), events.DeadLetter{Topic: events.Stock}) == nil {
+		t.Fatal("an old stock event was sent again")
+	}
 }
