@@ -15,7 +15,6 @@ const USERS = env('USERS', 1000);
 const BROWSE = env('BROWSE', 200);
 const BUY = env('BUY', 100);
 const HOLD = env('HOLD', 30);
-const STORE = __ENV.STORE || `load-${Date.now()}`;
 
 const unitsHeld = new Counter('units_held');
 const soldOut = new Counter('answers_sold_out');
@@ -39,7 +38,8 @@ export const options = {
     buy: { ...peak(BUY), exec: 'buy' },
   },
   // Sold out (409) and try later (429) are right answers in a flash sale.
-  thresholds: { wrong_answers: ['rate<0.01'], units_held: [`count<=${STOCK}`] },
+  // A run that sells nothing proves nothing, so it fails too.
+  thresholds: { wrong_answers: ['rate<0.01'], units_held: ['count>0', `count<=${STOCK}`] },
   summaryTrendStats: ['med', 'p(95)', 'p(99)', 'max'],
   setupTimeout: '60s',
 };
@@ -48,14 +48,16 @@ const json = { 'Content-Type': 'application/json' };
 const ok = http.expectedStatuses(200, 201, 409, 429);
 
 export function setup() {
+  // Chosen here because k6 runs the top of this file once for every virtual user.
+  const store = __ENV.STORE || `load-${Date.now()}`;
   const res = http.post(`${BASE}/api/eval/setup`,
-    JSON.stringify({ store_id: STORE, product_id: 'p1', stock: STOCK, users: USERS }), { headers: json });
+    JSON.stringify({ store_id: store, product_id: 'p1', stock: STOCK, users: USERS }), { headers: json });
   if (res.status !== 200) throw new Error(`setup gave ${res.status}: ${res.body}`);
-  return { tokens: res.json('users').map(u => u.token) };
+  return { store, tokens: res.json('users').map(u => u.token) };
 }
 
-export function browse() {
-  const res = http.get(`${BASE}/api/stores/${STORE}/products`, { responseCallback: ok, tags: { name: 'products' } });
+export function browse(data) {
+  const res = http.get(`${BASE}/api/stores/${data.store}/products`, { responseCallback: ok, tags: { name: 'products' } });
   browseTime.add(res.timings.duration);
   wrong.add(res.status !== 200);
 }
@@ -65,7 +67,7 @@ export function buy(data) {
   const send = (method, path, body, extra) => http.request(method, BASE + path, body && JSON.stringify(body),
     { headers: { ...headers, ...extra }, responseCallback: ok, tags: { name: path.startsWith('/api/orders') ? 'order' : path } });
 
-  const held = send('POST', '/api/cart/reserve', { store_id: STORE, product_id: 'p1', qty: 1 });
+  const held = send('POST', '/api/cart/reserve', { store_id: data.store, product_id: 'p1', qty: 1 });
   reserveTime.add(held.timings.duration);
   wrong.add(![201, 409, 429].includes(held.status));
   if (held.status === 409) soldOut.add(1);
