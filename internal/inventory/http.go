@@ -5,9 +5,9 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"time"
 
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/httpx"
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/pg"
 )
 
 const maxQty = 100
@@ -25,7 +25,7 @@ func Handler(store *Store, batcher *Batcher, token string, log *slog.Logger) htt
 	api.HandleFunc("POST /internal/reservations/{id}/release", h.byID(store.Release))
 
 	root := http.NewServeMux()
-	root.HandleFunc("GET /healthz", h.health)
+	root.HandleFunc("GET /healthz", pg.Health(store.db))
 	root.Handle("/internal/", httpx.RequireToken(token, api))
 	return root
 }
@@ -34,16 +34,6 @@ type handler struct {
 	store   *Store
 	batcher *Batcher
 	log     *slog.Logger
-}
-
-func (h *handler) health(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), time.Second)
-	defer cancel()
-	if err := h.store.db.Ping(ctx); err != nil {
-		httpx.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"status": "database unreachable"})
-		return
-	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (h *handler) setStock(w http.ResponseWriter, r *http.Request) {
