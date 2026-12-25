@@ -101,3 +101,16 @@ func TestTimelineRefusesQueryTricks(t *testing.T) {
 		t.Fatal("a query was accepted as an id")
 	}
 }
+
+func TestLikelyCause(t *testing.T) {
+	for what, want := range map[string]string{
+		`saga step failed, will retry: Post "http://payments/internal/charges": dial tcp: lookup payments on 127.0.0.11:53: server misbehaving`: "checkout could not reach payments",
+		`saga step failed, will retry: Post "http://inventory/internal/reservations/rsv_…/confirm": context deadline exceeded`:                  "checkout waited too long for inventory",
+		`charge step failed: webhook dropped on purpose`: "lost some webhooks on purpose",
+		`something new`: "checkout kept logging this: something new",
+	} {
+		if got := likelyCause(Problem{Service: "checkout", What: what}); !strings.Contains(got, want) {
+			t.Errorf("%s\n gave %q, want %q", what, got, want)
+		}
+	}
+}

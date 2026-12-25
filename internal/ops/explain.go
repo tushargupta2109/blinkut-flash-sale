@@ -176,7 +176,8 @@ func likelyCause(p Problem) string {
 		}
 	}
 	switch {
-	case has("connection refused", "no such host", "connection reset", "EOF"):
+	// Docker says "server misbehaving" when the name of a stopped container is gone.
+	case has("connection refused", "no such host", "server misbehaving", "connection reset", "EOF"):
 		return fmt.Sprintf("%s could not reach %s, which was down or restarting.", p.Service, target)
 	case has("deadline exceeded", "Timeout", "timeout"):
 		return fmt.Sprintf("%s waited too long for %s, which was slow or stuck.", p.Service, target)

@@ -77,6 +77,7 @@ func (s Sources) logs(ctx context.Context, query string, from, to time.Time) ([]
 		for _, v := range stream.Values {
 			var l Line
 			if json.Unmarshal([]byte(v[1]), &l) == nil {
+				l.Time = l.Time.In(IST)
 				lines = append(lines, l)
 			}
 		}

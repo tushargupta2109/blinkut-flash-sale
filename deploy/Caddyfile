@@ -1,0 +1,9 @@
+{$SITE_ADDRESS} {
+	handle /grafana/* {
+		reverse_proxy grafana:3000
+	}
+	redir /grafana /grafana/
+	handle {
+		reverse_proxy gateway:8080
+	}
+}
