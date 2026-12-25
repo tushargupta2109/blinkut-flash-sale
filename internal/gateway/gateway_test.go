@@ -53,7 +53,7 @@ func TestIDsMayBeNumbers(t *testing.T) {
 }
 
 func TestReserveShedsLoadWhenFull(t *testing.T) {
-	g := New(nil, nil, Config{AuthSecret: "s", UserRate: 1, UserBurst: 1, MaxReserves: 1}, nil)
+	g := New(Services{}, Config{AuthSecret: "s", UserRate: 1, UserBurst: 1, MaxReserves: 1}, nil)
 	g.reserves <- struct{}{} // one reserve is already in progress
 	req := httptest.NewRequest("POST", "/api/cart/reserve", nil)
 	req.Header.Set("Authorization", "Bearer "+g.newLogin().Token)
@@ -66,7 +66,7 @@ func TestReserveShedsLoadWhenFull(t *testing.T) {
 
 func TestSetupHookIsOffByDefault(t *testing.T) {
 	rec := httptest.NewRecorder()
-	New(nil, nil, Config{MaxReserves: 1}, nil).Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/api/eval/setup", nil))
+	New(Services{}, Config{MaxReserves: 1}, nil).Handler().ServeHTTP(rec, httptest.NewRequest("POST", "/api/eval/setup", nil))
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("got %d, want 404", rec.Code)
 	}

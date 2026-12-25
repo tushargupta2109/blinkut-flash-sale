@@ -41,15 +41,23 @@ type Gateway struct {
 	cfg       Config
 	inventory *httpx.Client
 	checkout  *httpx.Client
+	catalog   *httpx.Client
+	notifier  *httpx.Client
 	log       *slog.Logger
 	users     *limiter
 	guests    *limiter
 	reserves  chan struct{} // one slot for each reserve in progress
 }
 
-func New(inventory, checkout *httpx.Client, cfg Config, log *slog.Logger) *Gateway {
+// Services are the clients for the services behind the gateway.
+type Services struct {
+	Inventory, Checkout, Catalog, Notifier *httpx.Client
+}
+
+func New(to Services, cfg Config, log *slog.Logger) *Gateway {
 	return &Gateway{
-		cfg: cfg, inventory: inventory, checkout: checkout, log: log,
+		cfg: cfg, log: log,
+		inventory: to.Inventory, checkout: to.Checkout, catalog: to.Catalog, notifier: to.Notifier,
 		users:    newLimiter(cfg.UserRate, cfg.UserBurst),
 		guests:   newLimiter(cfg.GuestRate, cfg.GuestBurst),
 		reserves: make(chan struct{}, cfg.MaxReserves),
@@ -62,6 +70,8 @@ func (g *Gateway) Handler() http.Handler {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	})
 	mux.HandleFunc("POST /api/auth/guest", g.guest)
+	mux.HandleFunc("GET /api/stores/{store}/products", g.products)
+	mux.HandleFunc("GET /api/notifications", g.user(g.notifications))
 	mux.HandleFunc("POST /api/cart/reserve", g.user(g.reserve))
 	mux.HandleFunc("POST /api/checkout", g.user(g.postCheckout))
 	mux.HandleFunc("GET /api/orders/{id}", g.user(g.getOrder))
@@ -176,6 +186,15 @@ func (g *Gateway) postCheckout(w http.ResponseWriter, r *http.Request, userID st
 
 func (g *Gateway) getOrder(w http.ResponseWriter, r *http.Request, userID string) {
 	g.pass(w, r, g.checkout, "/internal/orders/"+url.PathEscape(r.PathValue("id"))+"?user_id="+url.QueryEscape(userID), nil)
+}
+
+// products is open to everyone. It never touches inventory.
+func (g *Gateway) products(w http.ResponseWriter, r *http.Request) {
+	g.pass(w, r, g.catalog, "/internal/stores/"+url.PathEscape(r.PathValue("store"))+"/products", nil)
+}
+
+func (g *Gateway) notifications(w http.ResponseWriter, r *http.Request, userID string) {
+	g.pass(w, r, g.notifier, "/internal/notifications?user_id="+url.QueryEscape(userID), nil)
 }
 
 // webhook passes the exact bytes on, because the signature covers them. Checkout

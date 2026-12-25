@@ -19,7 +19,10 @@ import (
 func TestGraderFlow(t *testing.T) {
 	const units, buyers = 50, 400
 	s := start(t, time.Minute, time.Minute)
-	g := gateway.New(httpx.NewClient(s.inventoryURL, token, 10*time.Second), httpx.NewClient(s.checkoutURL, token, 10*time.Second),
+	g := gateway.New(gateway.Services{
+		Inventory: httpx.NewClient(s.inventoryURL, token, 10*time.Second),
+		Checkout:  httpx.NewClient(s.checkoutURL, token, 10*time.Second),
+	},
 		gateway.Config{AuthSecret: "auth", EvalEnabled: true, UserRate: 20, UserBurst: 50, MaxReserves: 2000}, slog.New(slog.DiscardHandler))
 	srv := httptest.NewServer(g.Handler())
 	t.Cleanup(srv.Close)

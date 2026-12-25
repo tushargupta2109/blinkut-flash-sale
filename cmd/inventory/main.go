@@ -5,12 +5,15 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/app"
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/events"
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/inventory"
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/outbox"
 )
 
 func main() { app.Main("inventory", run) }
@@ -19,6 +22,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	var env app.Env
 	dbURL := env.Required("INVENTORY_DATABASE_URL")
 	token := env.Required("INTERNAL_TOKEN")
+	bus := events.Bus{Brokers: strings.Split(env.Required("KAFKA_BROKERS"), ",")}
 	addr := env.String("INVENTORY_ADDR", ":8082")
 	ttl := env.Duration("RESERVATION_TTL", 5*time.Minute)
 	if env.Err != nil {
@@ -38,6 +42,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 
+	go outbox.Start(ctx, db, bus, events.Stock, log)
 	go expireLoop(ctx, store, log)
 	return app.Serve(ctx, addr, inventory.Handler(store, inventory.NewBatcher(work, store), token, log), log)
 }

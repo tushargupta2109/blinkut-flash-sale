@@ -22,6 +22,8 @@ func run(ctx context.Context, log *slog.Logger) error {
 	token := env.Required("INTERNAL_TOKEN")
 	inventoryURL := env.Required("INVENTORY_URL")
 	checkoutURL := env.Required("CHECKOUT_URL")
+	catalogURL := env.Required("CATALOG_URL")
+	notifierURL := env.Required("NOTIFIER_URL")
 	addr := env.String("GATEWAY_ADDR", ":8080")
 	cfg := gateway.Config{
 		AuthSecret:  env.Required("AUTH_SECRET"),
@@ -34,6 +36,11 @@ func run(ctx context.Context, log *slog.Logger) error {
 	if env.Err != nil {
 		return env.Err
 	}
-	g := gateway.New(httpx.NewClient(inventoryURL, token, callTimeout), httpx.NewClient(checkoutURL, token, callTimeout), cfg, log)
+	g := gateway.New(gateway.Services{
+		Inventory: httpx.NewClient(inventoryURL, token, callTimeout),
+		Checkout:  httpx.NewClient(checkoutURL, token, callTimeout),
+		Catalog:   httpx.NewClient(catalogURL, token, callTimeout),
+		Notifier:  httpx.NewClient(notifierURL, token, callTimeout),
+	}, cfg, log)
 	return app.Serve(ctx, addr, g.Handler(), log)
 }
