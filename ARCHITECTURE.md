@@ -182,6 +182,17 @@ minutes before for comparison, and failed orders with their reasons. Then Claude
 explain it, from that evidence only. The evidence comes with every answer. Without an API
 key, fixed rules write the answer.
 
+## Nearest store and restocking
+
+**Nearest store:** if a product is sold out, inventory lists the closest stores within 10 km
+that have it, and tries them in turn. The list is read without a lock, so it can be out of
+date. That is fine, because each try is a normal reserve, and the row lock decides. The demo
+stores have made-up places in 10 cities.
+
+**Restocking:** the speed of sales comes from paid orders of the last 30 minutes. We suggest
+enough units for the next hour. A sold out product stops selling because it is empty, not
+because nobody wants it. So for those we count only the time from the first to the last sale.
+
 ## Trade-offs and limits
 
 | Choice | What it costs |
@@ -191,6 +202,8 @@ key, fixed rules write the answer.
 | One row per product decides | One product can never use more than one database. That is fine at our numbers. |
 | The setup hook needs no login | The tests need it that way. It is behind a setting, which must be off in a real shop. |
 | Replay empties the catalog first | Pages are incomplete for the seconds that it takes. |
+| Restocking looks at 30 minutes only | It does not know about time of day or festivals. Buyers who found nothing are not counted either. |
+| The nearest store call has no idempotency key | A repeat may hold a second unit, which expires after 5 minutes. A checkout is still charged once. |
 | Every product costs ₹99 | The brief has no prices, so a price list was left out. |
 
 ## What breaks first at 10 times the load

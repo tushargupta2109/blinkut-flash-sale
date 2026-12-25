@@ -123,7 +123,9 @@ In the first run the notifier and the catalog needed 39 seconds, because the bro
 | Load test | Done on a laptop, not yet on the deployment |
 | Dead-letter queue | Done, with a [tool](docs/events.md#dead-letters) to list events and send them again |
 | Chaos test | Done on a laptop, not yet on the deployment |
-| Nearest store, restock suggestions, Kubernetes | Not done |
+| Nearest store | Done. `POST /api/cart/reserve-nearest`, or the button on a sold out product |
+| Restock suggestions | Done. `GET /api/ops/restock`, also on the homepage |
+| Kubernetes | Not done |
 
 ## AI usage log
 
