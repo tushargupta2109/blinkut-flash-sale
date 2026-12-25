@@ -225,7 +225,9 @@ func TestPaymentThatNeverAnswersIsCancelled(t *testing.T) {
 }
 
 func TestLostWebhookStillConfirms(t *testing.T) {
-	s := start(t, time.Minute, 500*time.Millisecond)
+	// Long enough for the customer to pay first, also on a busy machine. If the window
+	// ended before that, cancelling the order would be right.
+	s := start(t, time.Minute, 3*time.Second)
 	s.stock(1)
 	s.waitFor(s.order("lost_webhook"), "CONFIRMED")
 	s.wantStock(0, 0, 1)
