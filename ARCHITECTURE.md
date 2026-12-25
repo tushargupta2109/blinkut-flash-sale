@@ -56,6 +56,10 @@ Because the row is locked, changes to one product happen one after the other.
   hundred sales per second. So requests that wait for the same product are saved together,
   up to 256 in one transaction. Batches grow only when there is a queue. Correctness does
   not depend on batching, so several copies of the service can run.
+- **Payments are batched as well.** At first only reserves were. Our load test showed the
+  problem: each paid order took the row lock alone, and the waiting ones used up all
+  database connections, so new buyers got timeouts. Batching confirms and releases brought
+  the p95 of a reserve from more than 4 seconds to less than 0.4 on the same machine.
 
 A reservation holds units for 5 minutes and then expires.
 
