@@ -38,6 +38,7 @@ type system struct {
 }
 
 func start(t *testing.T, holdTTL, payWindow time.Duration) *system {
+	t.Parallel()
 	s := &system{t: t}
 	log := slog.New(slog.DiscardHandler)
 	invDB, checkoutDB, payDB := pgtest.New(t), pgtest.New(t), pgtest.New(t)
@@ -100,6 +101,10 @@ func must(t *testing.T, err error) {
 
 // call sends JSON with the internal token and returns the status and body.
 func (s *system) call(method, url, key, body string) (int, map[string]any) {
+	return s.callAs(token, method, url, key, body)
+}
+
+func (s *system) callAs(token, method, url, key, body string) (int, map[string]any) {
 	req, err := http.NewRequest(method, url, strings.NewReader(body))
 	if err != nil {
 		s.t.Error(err)
@@ -242,10 +247,10 @@ func TestPaymentAfterCancelIsRefunded(t *testing.T) {
 
 // The hold runs out, someone else takes the unit, and then the payment arrives.
 func TestPaymentAfterUnitWasResoldIsRefunded(t *testing.T) {
-	s := start(t, 100*time.Millisecond, time.Minute)
+	s := start(t, 500*time.Millisecond, time.Minute)
 	s.stock(1)
 	id := s.order("no_answer")
-	time.Sleep(150 * time.Millisecond)
+	time.Sleep(600 * time.Millisecond)
 	if n, err := s.store.ExpireDue(t.Context(), 10); err != nil || n != 1 {
 		t.Fatalf("expired %d holds, %v", n, err)
 	}
