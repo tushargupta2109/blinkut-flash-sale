@@ -10,4 +10,5 @@ CREATE TABLE IF NOT EXISTS charges (
     attempts   int         NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE charges ADD COLUMN IF NOT EXISTS request_id text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS charges_due ON charges (next_at) WHERE next_at IS NOT NULL;

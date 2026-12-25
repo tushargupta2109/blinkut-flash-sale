@@ -4,6 +4,9 @@ import (
 	"context"
 	"hash/fnv"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
 const (
@@ -25,6 +28,11 @@ type Batcher struct {
 	store  *Store
 	queues [workers]chan job
 }
+
+var batchSize = promauto.NewHistogram(prometheus.HistogramOpts{
+	Name: "reserve_batch_size", Help: "Reserve requests saved in one transaction.",
+	Buckets: []float64{1, 2, 5, 10, 25, 50, 100, 256},
+})
 
 type job struct {
 	ctx   context.Context
@@ -102,6 +110,7 @@ func (b *Batcher) run(ctx context.Context, jobs []job) {
 		}
 	}
 	for sku, group := range groups {
+		batchSize.Observe(float64(len(group)))
 		reqs := make([]ReserveRequest, len(group))
 		for i, j := range group {
 			reqs[i] = j.req

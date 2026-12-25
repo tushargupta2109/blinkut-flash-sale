@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/httpx"
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/obs"
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/pg"
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/signing"
 )
@@ -71,6 +72,7 @@ type Charge struct {
 	Scenario string `json:"scenario"`
 	Status   Status `json:"status"`
 	attempts int
+	request  string
 }
 
 // Webhook is the body we send to checkout. Amount is in paise.
@@ -95,10 +97,10 @@ func New(db *pgxpool.Pool, cfg Config, log *slog.Logger) *Service {
 
 func (s *Service) Migrate(ctx context.Context) error { return pg.Migrate(ctx, s.db, schema) }
 
-const columns = `order_id, id, amount, scenario, status, attempts`
+const columns = `order_id, id, amount, scenario, status, attempts, request_id`
 
 func scan(row pgx.Row) (c Charge, err error) {
-	err = row.Scan(&c.OrderID, &c.ID, &c.Amount, &c.Scenario, &c.Status, &c.attempts)
+	err = row.Scan(&c.OrderID, &c.ID, &c.Amount, &c.Scenario, &c.Status, &c.attempts, &c.request)
 	return c, err
 }
 
@@ -106,9 +108,9 @@ func scan(row pgx.Row) (c Charge, err error) {
 func (s *Service) Create(ctx context.Context, orderID string, amount int64, scenario string) (Charge, error) {
 	delay := s.cfg.MinDelay + mrand.N(s.cfg.MaxDelay-s.cfg.MinDelay+1)
 	_, err := s.db.Exec(ctx, `
-		INSERT INTO charges (order_id, id, amount, scenario, status, next_at)
-		VALUES ($1, $2, $3, $4, 'PENDING', CASE WHEN $4 = 'no_answer' THEN NULL ELSE now() + $5::interval END)
-		ON CONFLICT (order_id) DO NOTHING`, orderID, "pay_"+rand.Text(), amount, scenario, delay)
+		INSERT INTO charges (order_id, id, amount, scenario, status, next_at, request_id)
+		VALUES ($1, $2, $3, $4, 'PENDING', CASE WHEN $4 = 'no_answer' THEN NULL ELSE now() + $5::interval END, $6)
+		ON CONFLICT (order_id) DO NOTHING`, orderID, "pay_"+rand.Text(), amount, scenario, delay, obs.RequestID(ctx))
 	if err != nil {
 		return Charge{}, err
 	}
@@ -176,8 +178,9 @@ func (s *Service) runOnce(ctx context.Context) (int, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			ctx := obs.WithRequestID(ctx, c.request)
 			if err := s.advance(ctx, c); err != nil && ctx.Err() == nil {
-				s.log.Warn("charge step failed", "order_id", c.OrderID, "attempt", c.attempts, "error", err)
+				s.log.WarnContext(ctx, "charge step failed", "order_id", c.OrderID, "attempt", c.attempts, "error", err)
 			}
 		}()
 	}
@@ -237,6 +240,9 @@ func (s *Service) send(ctx context.Context, c Charge) error {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if c.request != "" {
+		req.Header.Set(obs.RequestIDHeader, c.request)
+	}
 	req.Header.Set(signing.Header, signing.Sign(s.cfg.WebhookSecret, body, time.Now()))
 	res, err := s.http.Do(req)
 	if err != nil {

@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS orders (
     created_at     timestamptz NOT NULL DEFAULT now(),
     updated_at     timestamptz NOT NULL DEFAULT now()
 );
+-- The id that every log line about this purchase shares.
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS request_id text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS orders_due ON orders (next_at) WHERE next_at IS NOT NULL;
 
 -- Remembers which reservation each Idempotency-Key was first used for.

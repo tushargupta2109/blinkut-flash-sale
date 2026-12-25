@@ -16,6 +16,7 @@ import (
 
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/events"
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/httpx"
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/obs"
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/pg"
 )
 
@@ -45,9 +46,10 @@ func (n *Notifier) Apply(ctx context.Context, value []byte) error {
 		ID    string `json:"event_id"`
 		Type  string `json:"type"`
 		Order struct {
-			ID     string `json:"id"`
-			UserID string `json:"user_id"`
-			Reason string `json:"reason"`
+			ID        string `json:"id"`
+			UserID    string `json:"user_id"`
+			Reason    string `json:"reason"`
+			RequestID string `json:"request_id"`
 		} `json:"order"`
 	}
 	if err := json.Unmarshal(value, &e); err != nil {
@@ -67,9 +69,12 @@ func (n *Notifier) Apply(ctx context.Context, value []byte) error {
 	default:
 		return nil // nothing to tell the customer
 	}
-	_, err := n.db.Exec(ctx, `
+	tag, err := n.db.Exec(ctx, `
 		INSERT INTO notifications (event_id, user_id, order_id, message) VALUES ($1, $2, $3, $4)
 		ON CONFLICT DO NOTHING`, e.ID, e.Order.UserID, e.Order.ID, message)
+	if err == nil && tag.RowsAffected() == 1 {
+		n.log.InfoContext(obs.WithRequestID(ctx, e.Order.RequestID), "customer notified", "order_id", e.Order.ID, "type", e.Type)
+	}
 	return err
 }
 

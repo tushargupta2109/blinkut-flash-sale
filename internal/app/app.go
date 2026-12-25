@@ -3,7 +3,9 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -11,22 +13,50 @@ import (
 	"strconv"
 	"syscall"
 	"time"
+
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/obs"
 )
 
-// Main runs a service until it fails or is told to stop.
+// Main runs a service until it fails or is told to stop. Logs go to standard output,
+// and also to Loki when LOKI_URL is set.
 func Main(name string, run func(ctx context.Context, log *slog.Logger) error) {
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", name)
+	var out io.Writer = os.Stdout
+	flush := func() {}
+	if url := os.Getenv("LOKI_URL"); url != "" {
+		loki := obs.NewLoki(url, name)
+		out = io.MultiWriter(os.Stdout, loki)
+		flush = func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			loki.Close(ctx)
+		}
+	}
+	log := obs.NewLogger(name, out)
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if err := run(ctx, log); err != nil {
+	err := run(ctx, log)
+	if err != nil {
 		log.Error("stopped", "error", err)
+	}
+	flush()
+	if err != nil {
 		os.Exit(1)
 	}
 }
 
-// Serve answers requests until ctx ends, then lets open requests finish.
+// Serve answers requests until ctx ends, then lets open requests finish. Metrics get
+// a port of their own, METRICS_ADDR, so that they are never public.
 func Serve(ctx context.Context, addr string, h http.Handler, log *slog.Logger) error {
-	srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 5 * time.Second}
+	srv := &http.Server{Addr: addr, Handler: obs.HTTP(h, log), ReadHeaderTimeout: 5 * time.Second}
+	if metricsAddr := os.Getenv("METRICS_ADDR"); metricsAddr != "" {
+		metrics := &http.Server{Addr: metricsAddr, Handler: obs.MetricsHandler(), ReadHeaderTimeout: 5 * time.Second}
+		defer metrics.Close()
+		go func() {
+			if err := metrics.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+				log.Error("metrics are not available", "error", err)
+			}
+		}()
+	}
 	failed := make(chan error, 1)
 	go func() { failed <- srv.ListenAndServe() }()
 	log.Info("listening", "addr", addr)

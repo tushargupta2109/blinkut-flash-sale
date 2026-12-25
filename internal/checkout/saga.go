@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/obs"
 )
 
 const (
@@ -79,10 +81,11 @@ func (s *Service) runOnce(ctx context.Context) (int, error) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			stepCtx, cancel := context.WithTimeout(ctx, stepTimeout)
+			stepCtx, cancel := context.WithTimeout(obs.WithRequestID(ctx, o.RequestID), stepTimeout)
 			defer cancel()
 			if err := s.step(stepCtx, o); err != nil && ctx.Err() == nil {
-				s.log.Warn("saga step failed, will retry",
+				stepFailures.WithLabelValues(string(o.Status)).Inc()
+				s.log.WarnContext(stepCtx, "saga step failed, will retry",
 					"order_id", o.ID, "status", o.Status, "attempt", o.attempts, "error", err)
 				s.retryLater(ctx, o)
 			}

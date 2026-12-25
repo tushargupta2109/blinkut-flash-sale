@@ -15,6 +15,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
+
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/httpx"
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/signing"
 )
@@ -171,10 +174,12 @@ func (g *Gateway) reserve(w http.ResponseWriter, r *http.Request, userID string)
 	// Nobody should wait in line for something that is gone. A repeat with a key may
 	// be about a hold that the customer already has, so that one always goes through.
 	if r.Header.Get("Idempotency-Key") == "" && g.gone.is(product, time.Now()) {
+		refused.WithLabelValues("sold_out").Inc()
 		httpx.WriteError(w, http.StatusConflict, "sold_out", "sold out")
 		return
 	}
 	if p, ok := g.room.enter(product, r.Header.Get(ticketHeader), userID, time.Now()); !ok {
+		refused.WithLabelValues("waiting_room").Inc()
 		w.Header().Set("Retry-After", strconv.Itoa(p.RetryAfter))
 		httpx.WriteJSON(w, http.StatusTooManyRequests, map[string]any{
 			"error": "waiting_room", "message": "you are in line; try again with your ticket in " + ticketHeader,
@@ -330,7 +335,12 @@ func (g *Gateway) unavailable(w http.ResponseWriter, r *http.Request, err error)
 	httpx.WriteError(w, http.StatusServiceUnavailable, "unavailable", "please try again")
 }
 
+var refused = promauto.NewCounterVec(prometheus.CounterOpts{
+	Name: "gateway_refused_total", Help: "Requests refused to protect the system.",
+}, []string{"why"})
+
 func tryLater(w http.ResponseWriter, code, message string) {
+	refused.WithLabelValues(code).Inc()
 	w.Header().Set("Retry-After", "1")
 	httpx.WriteError(w, http.StatusTooManyRequests, code, message)
 }

@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/redis/go-redis/v9"
 	"golang.org/x/sync/singleflight"
 
@@ -27,6 +29,11 @@ const (
 	maxCached  = 5000
 	pricePaise = 9900
 )
+
+var lag = promauto.NewHistogram(prometheus.HistogramOpts{
+	Name: "catalog_lag_seconds", Help: "Time from a stock change to the catalog showing it.",
+	Buckets: []float64{.01, .025, .05, .1, .25, .5, 1, 2.5, 5, 10, 30},
+})
 
 type Product struct {
 	ProductID string    `json:"product_id"`
@@ -99,6 +106,7 @@ func (c *Catalog) Apply(ctx context.Context, value []byte) error {
 	if err := saveIfNewer.Run(ctx, c.redis, []string{key, key + ":versions"}, s.ProductID, s.Version, product).Err(); err != nil {
 		return err
 	}
+	lag.Observe(time.Since(e.OccurredAt).Seconds())
 	// Clear the cache only after Redis has the new number. The other way round, a
 	// reader could load the old one again and keep it.
 	c.mu.Lock()

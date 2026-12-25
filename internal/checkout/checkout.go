@@ -14,8 +14,11 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/httpx"
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/obs"
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/outbox"
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/pg"
 )
@@ -34,6 +37,15 @@ const (
 	Confirmed       Status = "CONFIRMED"        // finished
 	Cancelled       Status = "CANCELLED"        // finished
 	Refunded        Status = "REFUNDED"         // finished
+)
+
+var (
+	finished = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "orders_finished_total", Help: "Finished orders, by result and reason.",
+	}, []string{"status", "reason"})
+	stepFailures = promauto.NewCounterVec(prometheus.CounterOpts{
+		Name: "saga_step_failures_total", Help: "Saga steps that failed and will be retried.",
+	}, []string{"status"})
 )
 
 func (s Status) finished() bool { return s == Confirmed || s == Cancelled || s == Refunded }
@@ -55,6 +67,7 @@ type Order struct {
 	Amount        int64     `json:"amount"`
 	Status        Status    `json:"status"`
 	Reason        string    `json:"reason,omitempty"`
+	RequestID     string    `json:"request_id,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 
@@ -95,12 +108,12 @@ func (s *Service) Migrate(ctx context.Context) error {
 }
 
 const columns = `id, user_id, reservation_id, store_id, product_id, qty, amount, status, reason,
-	created_at, updated_at, scenario, pay_by, attempts`
+	created_at, updated_at, scenario, pay_by, attempts, request_id`
 
 func scan(row pgx.Row) (Order, error) {
 	var o Order
 	err := row.Scan(&o.ID, &o.UserID, &o.ReservationID, &o.StoreID, &o.ProductID, &o.Qty, &o.Amount, &o.Status,
-		&o.Reason, &o.CreatedAt, &o.UpdatedAt, &o.scenario, &o.payBy, &o.attempts)
+		&o.Reason, &o.CreatedAt, &o.UpdatedAt, &o.scenario, &o.payBy, &o.attempts, &o.RequestID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return o, ErrNotFound
 	}
@@ -159,11 +172,11 @@ func (s *Service) Checkout(ctx context.Context, in Request) (o Order, created bo
 
 		tag, err := tx.Exec(ctx, `
 			INSERT INTO orders (id, user_id, reservation_id, store_id, product_id, qty, amount, scenario,
-				status, pay_by, next_at, created_at, updated_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $11)
+				status, pay_by, next_at, created_at, updated_at, request_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, $11, $12)
 			ON CONFLICT (reservation_id) DO NOTHING`,
 			o.ID, o.UserID, o.ReservationID, o.StoreID, o.ProductID, o.Qty, o.Amount, o.scenario,
-			o.Status, o.payBy, o.CreatedAt)
+			o.Status, o.payBy, o.CreatedAt, o.RequestID)
 		if err != nil {
 			return err
 		}
@@ -208,7 +221,7 @@ func (s *Service) newOrder(ctx context.Context, in Request) (Order, error) {
 		ID: "ord_" + rand.Text(), UserID: in.UserID, ReservationID: in.ReservationID,
 		StoreID: r.StoreID, ProductID: r.ProductID, Qty: r.Qty, Amount: r.Qty * s.cfg.UnitPrice,
 		Status: Created, CreatedAt: now, UpdatedAt: now,
-		scenario: in.Scenario, payBy: now.Add(s.cfg.PaymentWindow),
+		RequestID: obs.RequestID(ctx), scenario: in.Scenario, payBy: now.Add(s.cfg.PaymentWindow),
 	}, nil
 }
 
@@ -242,6 +255,7 @@ func (s *Service) PaymentResult(ctx context.Context, orderID string, paid bool, 
 // gets false.
 func (s *Service) move(ctx context.Context, id string, to Status, reason string, from ...Status) (bool, error) {
 	moved := false
+	var after Order
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		o, err := scan(tx.QueryRow(ctx, `
 			UPDATE orders SET status = $2, reason = CASE WHEN $3 = '' THEN reason ELSE $3 END,
@@ -254,7 +268,7 @@ func (s *Service) move(ctx context.Context, id string, to Status, reason string,
 		if err != nil {
 			return err
 		}
-		moved = true
+		moved, after = true, o
 		if to.finished() {
 			return addEvent(ctx, tx, o)
 		}
@@ -263,10 +277,17 @@ func (s *Service) move(ctx context.Context, id string, to Status, reason string,
 	if err != nil {
 		return false, err
 	}
-	if moved && !to.finished() {
+	if !moved {
+		return false, nil
+	}
+	s.log.InfoContext(obs.WithRequestID(ctx, after.RequestID), "order moved",
+		"order_id", id, "status", to, "reason", after.Reason)
+	if to.finished() {
+		finished.WithLabelValues(string(to), after.Reason).Inc()
+	} else {
 		s.poke()
 	}
-	return moved, nil
+	return true, nil
 }
 
 func addEvent(ctx context.Context, tx pgx.Tx, o Order) error {

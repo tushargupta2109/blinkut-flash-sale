@@ -10,6 +10,8 @@ import (
 	"io"
 	"net/http"
 	"time"
+
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/obs"
 )
 
 const maxBody = 16 << 10
@@ -80,6 +82,9 @@ func (c *Client) Raw(ctx context.Context, method, path string, header http.Heade
 	}
 	req.Header.Set("Authorization", "Bearer "+c.token)
 	req.Header.Set("Content-Type", "application/json")
+	if id := obs.RequestID(ctx); id != "" {
+		req.Header.Set(obs.RequestIDHeader, id)
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		return 0, nil, err

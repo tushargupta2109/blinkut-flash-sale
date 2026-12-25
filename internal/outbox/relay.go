@@ -7,6 +7,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/twmb/franz-go/pkg/kgo"
 
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/events"
@@ -38,6 +40,7 @@ func Start(ctx context.Context, db *pgxpool.Pool, bus events.Bus, topic string, 
 func relay(ctx context.Context, db *pgxpool.Pool, cl *kgo.Client, topic string, log *slog.Logger) {
 	for ctx.Err() == nil {
 		n, err := relayOnce(ctx, db, cl, topic)
+		sentEvents.Add(float64(n))
 		if err != nil && ctx.Err() == nil {
 			log.Error("could not send events, will retry", "topic", topic, "error", err)
 			n = 0
@@ -55,6 +58,10 @@ func relay(ctx context.Context, db *pgxpool.Pool, cl *kgo.Client, topic string, 
 		}
 	}
 }
+
+var sentEvents = promauto.NewCounter(prometheus.CounterOpts{
+	Name: "outbox_events_sent_total", Help: "Events that the broker accepted.",
+})
 
 func relayOnce(ctx context.Context, db *pgxpool.Pool, cl *kgo.Client, topic string) (int, error) {
 	sent := 0
