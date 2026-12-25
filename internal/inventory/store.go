@@ -23,6 +23,7 @@ var schema string
 var (
 	ErrNotFound  = errors.New("not found")
 	ErrSoldOut   = errors.New("sold out")
+	ErrTooFew    = errors.New("fewer are left than you asked for")
 	ErrBusy      = errors.New("too many requests waiting")
 	ErrReleased  = errors.New("reservation was already released")
 	ErrConfirmed = errors.New("reservation was already confirmed")
@@ -134,7 +135,7 @@ type idemKey struct{ user, key string }
 
 type ReserveResult struct {
 	Reservation Reservation
-	Err         error // ErrSoldOut when there was not enough left
+	Err         error // ErrSoldOut when none are left, ErrTooFew when some are
 }
 
 // ReserveBatch answers many requests for one SKU in a single transaction. The
@@ -162,7 +163,10 @@ func (s *Store) ReserveBatch(ctx context.Context, sku SKU, reqs []ReserveRequest
 				continue
 			}
 			if r.Qty > st.Available {
-				results[i].Err = ErrSoldOut
+				results[i].Err = ErrTooFew
+				if st.Available == 0 {
+					results[i].Err = ErrSoldOut
+				}
 				continue
 			}
 			st.Available -= r.Qty

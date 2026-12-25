@@ -23,7 +23,7 @@ func TestGraderFlow(t *testing.T) {
 		Inventory: httpx.NewClient(s.inventoryURL, token, 10*time.Second),
 		Checkout:  httpx.NewClient(s.checkoutURL, token, 10*time.Second),
 	},
-		gateway.Config{AuthSecret: "auth", EvalEnabled: true, UserRate: 20, UserBurst: 50, MaxReserves: 2000}, slog.New(slog.DiscardHandler))
+		gateway.Config{AuthSecret: "auth", EvalEnabled: true, UserRate: 20, UserBurst: 50, MaxReserves: 2000, FlashRate: 1000, FlashBurst: 2000}, slog.New(slog.DiscardHandler))
 	srv := httptest.NewServer(g.Handler())
 	t.Cleanup(srv.Close)
 

@@ -32,6 +32,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		UserRate:    20, UserBurst: 50,
 		GuestRate: 5, GuestBurst: 100,
 		MaxReserves: 2000,
+		FlashRate:   1000, FlashBurst: 2000,
 	}
 	if env.Err != nil {
 		return env.Err

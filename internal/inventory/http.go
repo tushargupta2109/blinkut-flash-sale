@@ -95,6 +95,8 @@ func (h *handler) reply(w http.ResponseWriter, r *http.Request, okStatus int, bo
 		httpx.WriteError(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, ErrSoldOut):
 		httpx.WriteError(w, http.StatusConflict, "sold_out", err.Error())
+	case errors.Is(err, ErrTooFew):
+		httpx.WriteError(w, http.StatusConflict, "too_few_left", err.Error())
 	case errors.Is(err, ErrReleased):
 		httpx.WriteError(w, http.StatusConflict, "released", err.Error())
 	case errors.Is(err, ErrConfirmed):

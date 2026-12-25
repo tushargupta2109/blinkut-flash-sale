@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -35,6 +36,9 @@ type Config struct {
 	GuestBurst int
 	// MaxReserves is how many reserve calls may be in progress at once.
 	MaxReserves int
+	// FlashRate and FlashBurst limit how many people may try to buy one product.
+	// The others get a place in its waiting room.
+	FlashRate, FlashBurst float64
 }
 
 type Gateway struct {
@@ -47,6 +51,8 @@ type Gateway struct {
 	users     *limiter
 	guests    *limiter
 	reserves  chan struct{} // one slot for each reserve in progress
+	room      *waitingRoom
+	gone      soldOut
 }
 
 // Services are the clients for the services behind the gateway.
@@ -61,6 +67,7 @@ func New(to Services, cfg Config, log *slog.Logger) *Gateway {
 		users:    newLimiter(cfg.UserRate, cfg.UserBurst),
 		guests:   newLimiter(cfg.GuestRate, cfg.GuestBurst),
 		reserves: make(chan struct{}, cfg.MaxReserves),
+		room:     newWaitingRoom(cfg.FlashRate, cfg.FlashBurst),
 	}
 }
 
@@ -72,6 +79,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("POST /api/auth/guest", g.guest)
 	mux.HandleFunc("GET /api/stores/{store}/products", g.products)
 	mux.HandleFunc("GET /api/notifications", g.user(g.notifications))
+	mux.HandleFunc("GET /api/waiting-room/{ticket}", g.user(g.waitingPlace))
 	mux.HandleFunc("POST /api/cart/reserve", g.user(g.reserve))
 	mux.HandleFunc("POST /api/checkout", g.user(g.postCheckout))
 	mux.HandleFunc("GET /api/orders/{id}", g.user(g.getOrder))
@@ -151,13 +159,6 @@ func (v *id) UnmarshalJSON(raw []byte) error {
 }
 
 func (g *Gateway) reserve(w http.ResponseWriter, r *http.Request, userID string) {
-	select {
-	case g.reserves <- struct{}{}:
-		defer func() { <-g.reserves }()
-	default:
-		tryLater(w, "busy", "too many people are buying right now")
-		return
-	}
 	var in struct {
 		StoreID   id    `json:"store_id"`
 		ProductID id    `json:"product_id"`
@@ -166,9 +167,57 @@ func (g *Gateway) reserve(w http.ResponseWriter, r *http.Request, userID string)
 	if !httpx.ReadJSON(w, r, &in) {
 		return
 	}
-	g.pass(w, r, g.inventory, "/internal/reservations", map[string]any{
+	product := productKey(in.StoreID, in.ProductID)
+	// Nobody should wait in line for something that is gone. A repeat with a key may
+	// be about a hold that the customer already has, so that one always goes through.
+	if r.Header.Get("Idempotency-Key") == "" && g.gone.is(product, time.Now()) {
+		httpx.WriteError(w, http.StatusConflict, "sold_out", "sold out")
+		return
+	}
+	if p, ok := g.room.enter(product, r.Header.Get(ticketHeader), userID, time.Now()); !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(p.RetryAfter))
+		httpx.WriteJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error": "waiting_room", "message": "you are in line; try again with your ticket in " + ticketHeader,
+			"ticket": p.Ticket, "position": p.Position, "retry_after": p.RetryAfter,
+		})
+		return
+	}
+	select {
+	case g.reserves <- struct{}{}:
+		defer func() { <-g.reserves }()
+	default:
+		tryLater(w, "busy", "too many people are buying right now")
+		return
+	}
+	status, answer := g.pass(w, r, g.inventory, "/internal/reservations", map[string]any{
 		"store_id": in.StoreID, "product_id": in.ProductID, "qty": in.Qty, "user_id": userID,
 	})
+	if status == http.StatusConflict && errorCode(answer) == "sold_out" {
+		g.gone.mark(product, time.Now())
+	}
+}
+
+const ticketHeader = "X-Queue-Ticket"
+
+func productKey(store, product id) string {
+	return url.PathEscape(string(store)) + ":" + url.PathEscape(string(product))
+}
+
+func errorCode(body []byte) string {
+	var e struct {
+		Error string `json:"error"`
+	}
+	json.Unmarshal(body, &e) //nolint:errcheck // an unreadable body has no code
+	return e.Error
+}
+
+func (g *Gateway) waitingPlace(w http.ResponseWriter, r *http.Request, userID string) {
+	p, ok := g.room.look(r.PathValue("ticket"), userID, time.Now())
+	if !ok {
+		httpx.WriteError(w, http.StatusNotFound, "not_found", "this ticket was used, or is not yours")
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, p)
 }
 
 func (g *Gateway) postCheckout(w http.ResponseWriter, r *http.Request, userID string) {
@@ -230,6 +279,7 @@ func (g *Gateway) evalSetup(w http.ResponseWriter, r *http.Request) {
 		g.unavailable(w, r, err)
 		return
 	}
+	g.gone.forget(productKey(in.StoreID, in.ProductID))
 	users := make([]login, in.Users)
 	for i := range users {
 		users[i] = g.newLogin()
@@ -237,21 +287,22 @@ func (g *Gateway) evalSetup(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"users": users})
 }
 
-// pass sends in to a service as JSON and copies its answer back.
-func (g *Gateway) pass(w http.ResponseWriter, r *http.Request, to *httpx.Client, path string, in any) {
+// pass sends in to a service as JSON and copies its answer back. It also returns the
+// answer, with status 0 if there was none.
+func (g *Gateway) pass(w http.ResponseWriter, r *http.Request, to *httpx.Client, path string, in any) (int, []byte) {
 	var body []byte
 	if in != nil {
 		var err error
 		if body, err = json.Marshal(in); err != nil {
 			g.unavailable(w, r, err)
-			return
+			return 0, nil
 		}
 	}
-	g.send(w, r, to, path, "Idempotency-Key", body)
+	return g.send(w, r, to, path, "Idempotency-Key", body)
 }
 
 // send passes one request header on, along with the body.
-func (g *Gateway) send(w http.ResponseWriter, r *http.Request, to *httpx.Client, path, header string, body []byte) {
+func (g *Gateway) send(w http.ResponseWriter, r *http.Request, to *httpx.Client, path, header string, body []byte) (int, []byte) {
 	headers := http.Header{}
 	if v := r.Header.Get(header); v != "" {
 		headers.Set(header, v)
@@ -259,7 +310,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, to *httpx.Client,
 	status, answer, err := to.Raw(r.Context(), r.Method, path, headers, body)
 	if err != nil {
 		g.unavailable(w, r, err)
-		return
+		return 0, nil
 	}
 	if status == http.StatusTooManyRequests {
 		w.Header().Set("Retry-After", "1")
@@ -267,6 +318,7 @@ func (g *Gateway) send(w http.ResponseWriter, r *http.Request, to *httpx.Client,
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	w.Write(answer) //nolint:errcheck // the client went away
+	return status, answer
 }
 
 func (g *Gateway) unavailable(w http.ResponseWriter, r *http.Request, err error) {
