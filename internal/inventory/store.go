@@ -115,6 +115,32 @@ func (s *Store) SetStock(ctx context.Context, sku SKU, units int64) (Stock, erro
 	return out, err
 }
 
+// SeedDemo fills an empty database with the sale from the brief: 20 products in 500
+// stores, 50,000 units in all. It does nothing if there is any stock already.
+func (s *Store) SeedDemo(ctx context.Context) (int64, error) {
+	var added int64
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `
+			INSERT INTO stock (store_id, product_id, total, available, reserved, sold, version)
+			SELECT 'store-' || s, 'p' || p, 5, 5, 0, 0, 1
+			FROM generate_series(1, 500) s, generate_series(1, 20) p
+			WHERE NOT EXISTS (SELECT 1 FROM stock)
+			ON CONFLICT DO NOTHING`)
+		if err != nil || tag.RowsAffected() == 0 {
+			return err
+		}
+		added = tag.RowsAffected()
+		_, err = tx.Exec(ctx, `
+			INSERT INTO outbox (event_key, payload)
+			SELECT store_id || ':' || product_id, jsonb_build_object(
+				'event_id', 'evt_seed_' || store_id || '_' || product_id, 'type', 'stock.changed', 'reason', 'stock_set',
+				'stock', to_jsonb(stock), 'occurred_at', now())
+			FROM stock`)
+		return err
+	})
+	return added, err
+}
+
 func (s *Store) GetStock(ctx context.Context, sku SKU) (Stock, error) {
 	return scanStock(sku, s.db.QueryRow(ctx, `
 		SELECT total, available, reserved, sold, version FROM stock
@@ -122,7 +148,15 @@ func (s *Store) GetStock(ctx context.Context, sku SKU) (Stock, error) {
 }
 
 func (s *Store) GetReservation(ctx context.Context, id string) (Reservation, error) {
-	return getReservation(ctx, s.db, id)
+	r := Reservation{ID: id}
+	err := s.db.QueryRow(ctx, `
+		SELECT store_id, product_id, user_id, qty, status, expires_at
+		FROM reservations WHERE id = $1`, id).
+		Scan(&r.StoreID, &r.ProductID, &r.UserID, &r.Qty, &r.Status, &r.ExpiresAt)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return r, ErrNotFound
+	}
+	return r, err
 }
 
 type ReserveRequest struct {
@@ -133,15 +167,15 @@ type ReserveRequest struct {
 
 type idemKey struct{ user, key string }
 
-type ReserveResult struct {
+type Result struct {
 	Reservation Reservation
 	Err         error // ErrSoldOut when none are left, ErrTooFew when some are
 }
 
 // ReserveBatch answers many requests for one SKU in a single transaction. The
 // results are in the same order as the requests.
-func (s *Store) ReserveBatch(ctx context.Context, sku SKU, reqs []ReserveRequest) ([]ReserveResult, error) {
-	results := make([]ReserveResult, len(reqs))
+func (s *Store) ReserveBatch(ctx context.Context, sku SKU, reqs []ReserveRequest) ([]Result, error) {
+	results := make([]Result, len(reqs))
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		st, err := lockStock(ctx, tx, sku)
 		if err != nil {
@@ -236,82 +270,122 @@ func findByKey(ctx context.Context, tx pgx.Tx, sku SKU, reqs []ReserveRequest) (
 // take them again if they are still there. If not, it returns ErrSoldOut and the
 // caller must refund.
 func (s *Store) Confirm(ctx context.Context, id string) (Reservation, error) {
-	return s.change(ctx, id, "confirmed", func(r Reservation, st *Stock) (Status, error) {
-		switch r.Status {
-		case Held:
-			st.Reserved -= r.Qty
-		case Expired:
-			if st.Available < r.Qty {
-				return "", ErrSoldOut
-			}
-			st.Available -= r.Qty
-		case Released:
-			return "", ErrReleased
-		}
-		st.Sold += r.Qty
-		return Confirmed, nil
-	})
+	return s.closeOne(ctx, id, Confirmed)
 }
 
 // Release gives a hold back, for example after a failed payment. Releasing twice
 // is safe, and so is releasing a hold that already expired.
 func (s *Store) Release(ctx context.Context, id string) (Reservation, error) {
-	return s.change(ctx, id, "released", func(r Reservation, st *Stock) (Status, error) {
-		switch r.Status {
-		case Confirmed:
-			return "", ErrConfirmed
-		case Expired:
-			// The units are already back. Only close the door on a late payment.
-			return Released, nil
-		}
-		st.Reserved -= r.Qty
-		st.Available += r.Qty
-		return Released, nil
-	})
+	return s.closeOne(ctx, id, Released)
 }
 
-// change moves one reservation to a new status and updates its stock with it.
-// decide sees the reservation and stock while both are locked.
-func (s *Store) change(
-	ctx context.Context, id, reason string,
-	decide func(Reservation, *Stock) (Status, error),
-) (Reservation, error) {
-	var out Reservation
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		// The SKU of a reservation never changes, so reading it before the lock is safe.
-		r, err := getReservation(ctx, tx, id)
-		if err != nil {
-			return err
-		}
-		st, err := lockStock(ctx, tx, r.SKU)
-		if err != nil {
-			return err
-		}
-		// Its status may have changed while we waited for the lock, so read it again.
-		if r, err = getReservation(ctx, tx, id); err != nil {
-			return err
-		}
-		out = r
-		if (r.Status == Confirmed && reason == "confirmed") || (r.Status == Released && reason == "released") {
-			return nil // a repeat of a call that already worked
-		}
+func (s *Store) closeOne(ctx context.Context, id string, to Status) (Reservation, error) {
+	r, err := s.GetReservation(ctx, id) // its SKU never changes, so no lock is needed
+	if err != nil {
+		return r, err
+	}
+	results, err := s.CloseBatch(ctx, r.SKU, to, []string{id})
+	if err != nil {
+		return r, err
+	}
+	return results[0].Reservation, results[0].Err
+}
 
-		before := st
-		next, err := decide(r, &st)
+// CloseBatch confirms or releases many reservations of one SKU in a single
+// transaction. The results are in the same order as the ids.
+func (s *Store) CloseBatch(ctx context.Context, sku SKU, to Status, ids []string) ([]Result, error) {
+	results := make([]Result, len(ids))
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		st, err := lockStock(ctx, tx, sku)
 		if err != nil {
 			return err
 		}
-		if _, err = tx.Exec(ctx, `UPDATE reservations SET status = $2 WHERE id = $1`, id, next); err != nil {
+		found, err := findByID(ctx, tx, sku, ids)
+		if err != nil {
 			return err
 		}
-		out.Status = next
-		if st == before {
+		var changed, moved []string // moved are those that also changed the stock
+		for i, id := range ids {
+			r, ok := found[id]
+			if !ok {
+				results[i].Err = ErrNotFound
+				continue
+			}
+			before := st
+			err := closeHold(r, to, &st)
+			if err == nil && r.Status != to {
+				r.Status = to
+				found[id] = r // the same id may be in this batch twice
+				changed = append(changed, id)
+				if st != before {
+					moved = append(moved, id)
+				}
+			}
+			results[i] = Result{Reservation: r, Err: err}
+		}
+		if len(changed) == 0 {
 			return nil
 		}
-		_, err = saveStock(ctx, tx, st, reason, []string{id})
+		if _, err = tx.Exec(ctx, `UPDATE reservations SET status = $2 WHERE id = ANY($1)`, changed, to); err != nil {
+			return err
+		}
+		if len(moved) == 0 {
+			return nil
+		}
+		reason := "released"
+		if to == Confirmed {
+			reason = "confirmed"
+		}
+		_, err = saveStock(ctx, tx, st, reason, moved)
 		return err
 	})
-	return out, err
+	if err != nil {
+		return nil, err
+	}
+	return results, nil
+}
+
+// closeHold moves the units of r in st for its new status. On an error, and for a
+// repeat of a call that already worked, st stays as it was.
+func closeHold(r Reservation, to Status, st *Stock) error {
+	switch {
+	case r.Status == to:
+		return nil
+	case r.Status == Released:
+		return ErrReleased
+	case r.Status == Confirmed:
+		return ErrConfirmed
+	case r.Status == Expired && to == Released:
+		return nil // the units are already back; this only closes the door on a late payment
+	case r.Status == Expired && st.Available < r.Qty:
+		return ErrSoldOut
+	case r.Status == Expired:
+		st.Available -= r.Qty
+	default:
+		st.Reserved -= r.Qty
+	}
+	if to == Confirmed {
+		st.Sold += r.Qty
+	} else {
+		st.Available += r.Qty
+	}
+	return nil
+}
+
+func findByID(ctx context.Context, tx pgx.Tx, sku SKU, ids []string) (map[string]Reservation, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id, user_id, qty, status, expires_at FROM reservations
+		WHERE id = ANY($1) AND store_id = $2 AND product_id = $3`, ids, sku.StoreID, sku.ProductID)
+	if err != nil {
+		return nil, err
+	}
+	found := make(map[string]Reservation)
+	r := Reservation{SKU: sku}
+	_, err = pgx.ForEachRow(rows, []any{&r.ID, &r.UserID, &r.Qty, &r.Status, &r.ExpiresAt}, func() error {
+		found[r.ID] = r
+		return nil
+	})
+	return found, err
 }
 
 // ExpireDue puts back the units of overdue holds and returns how many holds it
@@ -371,22 +445,6 @@ func (s *Store) expireSKU(ctx context.Context, sku SKU) (int, error) {
 		return 0, err
 	}
 	return len(ids), nil
-}
-
-type querier interface {
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
-}
-
-func getReservation(ctx context.Context, q querier, id string) (Reservation, error) {
-	r := Reservation{ID: id}
-	err := q.QueryRow(ctx, `
-		SELECT store_id, product_id, user_id, qty, status, expires_at
-		FROM reservations WHERE id = $1`, id).
-		Scan(&r.StoreID, &r.ProductID, &r.UserID, &r.Qty, &r.Status, &r.ExpiresAt)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return r, ErrNotFound
-	}
-	return r, err
 }
 
 // lockStock must be the first lock every transaction takes. FOR UPDATE makes any

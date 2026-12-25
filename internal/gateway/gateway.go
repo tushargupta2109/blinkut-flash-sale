@@ -4,6 +4,7 @@ package gateway
 
 import (
 	"context"
+	"embed"
 	"encoding/json"
 	"errors"
 	"io"
@@ -21,6 +22,9 @@ import (
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/httpx"
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/signing"
 )
+
+//go:embed web
+var web embed.FS
 
 const maxEvalUsers = 20_000
 
@@ -79,6 +83,11 @@ func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		httpx.WriteJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	})
+	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, web, "web/index.html") })
+	mux.HandleFunc("GET /openapi.yaml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8") // so that browsers show it
+		http.ServeFileFS(w, r, web, "web/openapi.yaml")
 	})
 	mux.HandleFunc("POST /api/auth/guest", g.guest)
 	mux.HandleFunc("GET /api/stores/{store}/products", g.products)

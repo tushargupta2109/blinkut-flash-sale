@@ -1,0 +1,254 @@
+openapi: 3.0.3
+info:
+  title: Blinkut flash sale
+  version: 1.0.0
+  description: |
+    Get a login from `POST /api/auth/guest` (or from the setup hook) and send it as
+    `Authorization: Bearer <token>`. Amounts are in paise.
+
+    A 429 always has a `Retry-After` header, in seconds. Every answer has an
+    `X-Request-ID`, which finds the request in the logs.
+servers: [{ url: / }]
+security: [{ login: [] }]
+paths:
+  /api/auth/guest:
+    post:
+      summary: Create a user and get a login
+      security: []
+      responses:
+        "201": { description: Created, content: { application/json: { schema: { $ref: "#/components/schemas/Login" } } } }
+        "429": { $ref: "#/components/responses/TryLater" }
+  /api/stores/{storeId}/products:
+    get:
+      summary: Products of a store
+      description: Served from the catalog's own copy. It can be a moment behind the real stock.
+      security: []
+      parameters: [{ name: storeId, in: path, required: true, schema: { type: string }, example: store-1 }]
+      responses:
+        "200":
+          description: The products. The list is empty for an unknown store.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  store_id: { type: string }
+                  products: { type: array, items: { $ref: "#/components/schemas/Product" } }
+  /api/cart/reserve:
+    post:
+      summary: Hold units of a product for 5 minutes
+      parameters:
+        - { name: Idempotency-Key, in: header, schema: { type: string, maxLength: 200 }, description: "Optional. Repeating it returns the same reservation." }
+        - { name: X-Queue-Ticket, in: header, schema: { type: string }, description: Your ticket from an earlier waiting_room answer. }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_id, product_id, qty]
+              properties:
+                store_id: { type: string }
+                product_id: { type: string }
+                qty: { type: integer, minimum: 1, maximum: 100 }
+      responses:
+        "201": { description: Held, content: { application/json: { schema: { $ref: "#/components/schemas/Reservation" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { description: "`sold_out`, or `too_few_left` when some are left but fewer than qty", content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+        "429":
+          description: "`waiting_room` (come back with the ticket), `rate_limited` or `busy`"
+          headers: { Retry-After: { schema: { type: integer } } }
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Error"
+                  - $ref: "#/components/schemas/Place"
+  /api/waiting-room/{ticket}:
+    get:
+      summary: Your place in line
+      parameters: [{ name: ticket, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: Position 0 means that it is your turn, content: { application/json: { schema: { $ref: "#/components/schemas/Place" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/checkout:
+    post:
+      summary: Place and pay for an order
+      description: The payment happens in the background. Follow the order with GET /api/orders/{id}.
+      parameters: [{ name: Idempotency-Key, in: header, required: true, schema: { type: string, maxLength: 200 } }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reservation_id]
+              properties:
+                reservation_id: { type: string }
+                payment_scenario:
+                  type: string
+                  enum: [success, decline, no_answer, lost_webhook]
+                  default: success
+                  description: How the mock payment behaves, like a payment provider's test cards.
+      responses:
+        "201": { description: Order placed, content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } } }
+        "200": { description: A repeat. This is the order from the first time., content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/orders/{id}:
+    get:
+      summary: One of your orders
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: The order, content: { application/json: { schema: { $ref: "#/components/schemas/Order" } } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/notifications:
+    get:
+      summary: Messages about your orders
+      responses:
+        "200":
+          description: Newest first
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  notifications:
+                    type: array
+                    items:
+                      type: object
+                      properties: { order_id: { type: string }, message: { type: string }, created_at: { type: string, format: date-time } }
+  /api/payments/webhook:
+    post:
+      summary: Result of a payment, sent by the payment provider
+      security: []
+      parameters:
+        - name: X-Signature
+          in: header
+          required: true
+          schema: { type: string }
+          description: 't=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>, at most 5 minutes old'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [type, order_id]
+              properties:
+                event_id: { type: string }
+                type: { type: string, enum: [payment.succeeded, payment.failed] }
+                order_id: { type: string }
+                payment_id: { type: string }
+                amount: { type: integer, description: "Checked against the order if present" }
+      responses:
+        "200": { description: Received. A repeat changes nothing. }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "422": { $ref: "#/components/responses/Error" }
+  /api/ops/ask:
+    post:
+      summary: Ask the ops copilot what went wrong
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [question]
+              properties: { question: { type: string, maxLength: 500, example: "why did checkout errors spike at 20:03?" } }
+      responses:
+        "200":
+          description: The answer and the evidence behind it
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  answer: { type: string }
+                  written_by: { type: string, enum: [claude, rules] }
+                  evidence: { type: object }
+  /mcp:
+    post:
+      summary: MCP server with the tools explain_errors, order_timeline and recent_health
+      responses: { "200": { description: A JSON-RPC answer } }
+  /api/eval/setup:
+    post:
+      summary: Seed stock and users for automated tests
+      description: Exists only when EVAL_ENABLED is true.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [store_id, product_id, stock]
+              properties: { store_id: { type: string }, product_id: { type: string }, stock: { type: integer }, users: { type: integer, maximum: 20000 } }
+      responses:
+        "200":
+          description: The new users
+          content:
+            application/json:
+              schema:
+                type: object
+                properties: { users: { type: array, items: { $ref: "#/components/schemas/Login" } } }
+components:
+  securitySchemes:
+    login: { type: http, scheme: bearer }
+  responses:
+    Error: { description: What went wrong, content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } } }
+    TryLater:
+      description: Try again after Retry-After seconds
+      headers: { Retry-After: { schema: { type: integer } } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    Error:
+      type: object
+      properties: { error: { type: string, description: A fixed code }, message: { type: string } }
+    Login:
+      type: object
+      properties: { id: { type: string }, token: { type: string } }
+    Place:
+      type: object
+      properties: { ticket: { type: string }, position: { type: integer }, retry_after: { type: integer } }
+    Product:
+      type: object
+      properties:
+        product_id: { type: string }
+        name: { type: string }
+        price: { type: integer }
+        available: { type: integer }
+        in_stock: { type: boolean }
+        version: { type: integer }
+        updated_at: { type: string, format: date-time }
+    Reservation:
+      type: object
+      properties:
+        reservation_id: { type: string }
+        store_id: { type: string }
+        product_id: { type: string }
+        user_id: { type: string }
+        qty: { type: integer }
+        status: { type: string, enum: [HELD, CONFIRMED, RELEASED, EXPIRED] }
+        expires_at: { type: string, format: date-time }
+    Order:
+      type: object
+      properties:
+        id: { type: string }
+        user_id: { type: string }
+        reservation_id: { type: string }
+        store_id: { type: string }
+        product_id: { type: string }
+        qty: { type: integer }
+        amount: { type: integer }
+        status: { type: string, enum: [CREATED, AWAITING_PAYMENT, PAID, CONFIRMED, CANCELLING, CANCELLED, REFUNDING, REFUNDED] }
+        reason: { type: string, enum: [payment_declined, payment_timeout, stock_gone, paid_after_cancel] }
+        request_id: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }

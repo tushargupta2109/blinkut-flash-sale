@@ -52,6 +52,7 @@ services:
       <<: *env
       INVENTORY_DATABASE_URL: postgres://blinkut:${POSTGRES_PASSWORD:?set it in deploy/.env}@postgres:5432/inventory?sslmode=disable&pool_max_conns=20
       RESERVATION_TTL: 5m
+      SEED_DEMO: "true"
     depends_on: { postgres: { condition: service_healthy } }
 
   checkout:

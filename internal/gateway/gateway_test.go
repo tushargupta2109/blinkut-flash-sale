@@ -188,3 +188,14 @@ func TestSoldOutIsAnsweredWithoutInventory(t *testing.T) {
 		t.Fatal("a retry with a key did not reach inventory")
 	}
 }
+
+func TestHomepageAndUnknownPaths(t *testing.T) {
+	h := New(Services{}, Config{MaxReserves: 1}, nil).Handler()
+	for path, want := range map[string]int{"/": 200, "/openapi.yaml": 200, "/nothing": 404} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", path, nil))
+		if rec.Code != want {
+			t.Errorf("%s gave %d, want %d", path, rec.Code, want)
+		}
+	}
+}

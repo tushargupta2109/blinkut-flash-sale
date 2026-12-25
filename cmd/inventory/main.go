@@ -25,6 +25,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	bus := events.Bus{Brokers: strings.Split(env.Required("KAFKA_BROKERS"), ",")}
 	addr := env.String("INVENTORY_ADDR", ":8082")
 	ttl := env.Duration("RESERVATION_TTL", 5*time.Minute)
+	seed := env.String("SEED_DEMO", "false") == "true"
 	if env.Err != nil {
 		return env.Err
 	}
@@ -42,6 +43,13 @@ func run(ctx context.Context, log *slog.Logger) error {
 		return fmt.Errorf("migrate: %w", err)
 	}
 
+	if seed {
+		n, err := store.SeedDemo(ctx)
+		if err != nil {
+			return fmt.Errorf("seed: %w", err)
+		}
+		log.Info("seeded the demo sale", "products", n)
+	}
 	go outbox.Start(ctx, db, bus, events.Stock, log)
 	go expireLoop(ctx, store, log)
 	return app.Serve(ctx, addr, inventory.Handler(store, inventory.NewBatcher(work, store), token, log), log)

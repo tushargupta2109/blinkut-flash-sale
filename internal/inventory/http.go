@@ -21,8 +21,8 @@ func Handler(store *Store, batcher *Batcher, token string, log *slog.Logger) htt
 	api.HandleFunc("GET /internal/stock/{store}/{product}", h.getStock)
 	api.HandleFunc("POST /internal/reservations", h.reserve)
 	api.HandleFunc("GET /internal/reservations/{id}", h.byID(store.GetReservation))
-	api.HandleFunc("POST /internal/reservations/{id}/confirm", h.byID(store.Confirm))
-	api.HandleFunc("POST /internal/reservations/{id}/release", h.byID(store.Release))
+	api.HandleFunc("POST /internal/reservations/{id}/confirm", h.byID(batcher.Confirm))
+	api.HandleFunc("POST /internal/reservations/{id}/release", h.byID(batcher.Release))
 
 	root := http.NewServeMux()
 	root.HandleFunc("GET /healthz", pg.Health(store.db))

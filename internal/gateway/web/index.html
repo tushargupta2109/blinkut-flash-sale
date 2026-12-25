@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Blinkut flash sale</title>
+<style>
+:root { color-scheme: light dark; --bg:#fbfaf6; --card:#fff; --ink:#1d2417; --soft:#5f6b55; --line:#dfe2d6; --go:#0c7a3d; --bad:#b3261e; }
+@media (prefers-color-scheme: dark) { :root { --bg:#14170f; --card:#1d2117; --ink:#eef1e6; --soft:#a5b097; --line:#343a2b; --go:#5fd08d; --bad:#ff9b92; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 system-ui, sans-serif; }
+main { max-width:960px; margin:0 auto; padding:32px 16px 64px; }
+h1 { margin:0; font-size:2rem; line-height:1.2; } h2 { margin:40px 0 12px; font-size:1.2rem; }
+p { margin:8px 0; color:var(--soft); max-width:65ch; } a { color:var(--go); }
+nav { display:flex; flex-wrap:wrap; gap:8px 20px; margin:16px 0 0; }
+form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+input { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 12px; min-width:0; }
+#question { flex:1 1 260px; }
+button { font:inherit; font-weight:600; color:var(--bg); background:var(--go); border:0; border-radius:8px; padding:8px 16px; cursor:pointer; }
+button:disabled { opacity:.45; cursor:default; }
+#products { display:grid; grid-template-columns:repeat(auto-fill,minmax(200px,1fr)); gap:12px; margin-top:12px; }
+.product { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; display:flex; flex-direction:column; gap:4px; }
+.product button { margin-top:8px; } .left { color:var(--soft); font-variant-numeric:tabular-nums; }
+ol { list-style:none; margin:0; padding:0; } li { border-bottom:1px solid var(--line); padding:8px 0; overflow-wrap:anywhere; }
+.good { color:var(--go); } .bad { color:var(--bad); }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; margin:12px 0 0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Blinkut flash sale</h1>
+  <p>500 stores, 20 products, and stock that is never sold twice. Buy something and watch the order move through the system. Payments are not real.</p>
+  <nav>
+    <a href="/grafana/">Live dashboard</a>
+    <a href="/openapi.yaml">API description</a>
+  </nav>
+
+  <h2>Shop</h2>
+  <form id="pick"><label for="store">Store</label><input id="store" value="store-1" size="12"><button>Open</button></form>
+  <div id="products" aria-live="polite"></div>
+
+  <h2>Your orders</h2>
+  <ol id="orders"><li>Nothing yet.</li></ol>
+
+  <h2>Ask what went wrong</h2>
+  <form id="ask"><label for="question" hidden>Question</label><input id="question" value="Were there any errors in the last 15 minutes?" maxlength="500"><button>Ask</button></form>
+  <pre id="answer" aria-live="polite"></pre>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const sleep = s => new Promise(done => setTimeout(done, s * 1000));
+let login;
+
+async function api(method, path, body, headers = {}) {
+  login ??= fetch('/api/auth/guest', { method: 'POST' }).then(r => r.json());
+  const res = await fetch(path, {
+    method, body: body && JSON.stringify(body),
+    headers: { Authorization: 'Bearer ' + (await login).token, ...headers },
+  });
+  return { status: res.status, body: await res.json() };
+}
+
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+
+let store = 'store-1';
+async function showProducts() {
+  const asked = store;
+  const { status, body } = await api('GET', `/api/stores/${encodeURIComponent(asked)}/products`);
+  if (asked !== store) return;
+  if (status !== 200) return $('products').replaceChildren(el('p', 'Products could not be loaded. Trying again.'));
+  if (!body.products.length) return $('products').replaceChildren(el('p', 'This store has no products. Try store-1 to store-500.'));
+  body.products.sort((a, b) => a.product_id.localeCompare(b.product_id, 'en', { numeric: true }));
+  $('products').replaceChildren(...body.products.map(p => {
+    const card = el('div', '', 'product');
+    const buy = el('button', 'Buy one');
+    buy.disabled = !p.in_stock;
+    buy.setAttribute('aria-label', 'Buy one ' + p.name);
+    buy.onclick = () => order(asked, p);
+    card.append(el('strong', p.name), el('span', '₹' + p.price / 100), el('span', p.in_stock ? p.available + ' left' : 'Sold out', 'left'), buy);
+    return card;
+  }));
+}
+
+async function order(storeID, p) {
+  const line = el('li', '');
+  const say = (text, cls) => line.replaceChildren(el('strong', p.name + ': '), el('span', text, cls));
+  if (!$('orders').querySelector('strong')) $('orders').replaceChildren();
+  $('orders').prepend(line);
+  try {
+    say('holding one for you');
+    let held, ticket = '';
+    while (true) {
+      held = await api('POST', '/api/cart/reserve', { store_id: storeID, product_id: p.product_id, qty: 1 }, ticket ? { 'X-Queue-Ticket': ticket } : {});
+      if (held.status !== 429) break;
+      ticket = held.body.ticket || ticket;
+      say(held.body.position ? `you are number ${held.body.position} in line` : 'busy, trying again');
+      await sleep(held.body.retry_after || 1);
+    }
+    if (held.status === 409) return say('sold out', 'bad');
+    if (held.status !== 201) return say(held.body.message, 'bad');
+    showProducts();
+
+    say('held for you, now paying');
+    const paid = await api('POST', '/api/checkout', { reservation_id: held.body.reservation_id }, { 'Idempotency-Key': held.body.reservation_id });
+    if (paid.status > 201) return say(paid.body.message, 'bad');
+    for (let i = 0; i < 180; i++) {
+      const { status, body } = await api('GET', '/api/orders/' + paid.body.id);
+      const what = { CREATED: 'asking for the payment', AWAITING_PAYMENT: 'waiting for the payment', PAID: 'paid, confirming the stock',
+        CONFIRMED: 'confirmed', CANCELLING: 'cancelling', CANCELLED: 'cancelled, nothing was charged', REFUNDING: 'refunding', REFUNDED: 'refunded' }[body.status];
+      if (status === 200) say(`${what} (${paid.body.id})`, body.status === 'CONFIRMED' ? 'good' : '');
+      if (['CONFIRMED', 'CANCELLED', 'REFUNDED'].includes(body.status)) return;
+      await sleep(1);
+    }
+  } catch { say('the connection failed; if a unit was held, it is released after 5 minutes', 'bad'); }
+}
+
+$('pick').onsubmit = e => { e.preventDefault(); store = $('store').value.trim() || 'store-1'; showProducts(); };
+$('ask').onsubmit = async e => {
+  e.preventDefault();
+  const button = e.target.querySelector('button');
+  button.disabled = true;
+  $('answer').textContent = 'Reading logs and metrics.';
+  try {
+    const { status, body } = await api('POST', '/api/ops/ask', { question: $('question').value });
+    $('answer').textContent = status === 200 ? body.answer : body.message;
+  } catch { $('answer').textContent = 'The connection failed. Please try again.'; }
+  button.disabled = false;
+};
+showProducts().catch(() => {});
+setInterval(() => { if (!document.hidden) showProducts().catch(() => {}); }, 3000);
+</script>
+</body>
+</html>

@@ -261,3 +261,78 @@ func TestSameKeyHoldsOnce(t *testing.T) {
 	}
 	wantStock(t, s, sku, 5, 5, 0) // a, b, u2's a, and two without a key
 }
+
+func TestSeedDemoRunsOnceAndSendsEvents(t *testing.T) {
+	s := newStore(t, time.Minute)
+	for i, want := range []int64{10_000, 0} {
+		if n, err := s.SeedDemo(t.Context()); err != nil || n != want {
+			t.Fatalf("run %d added %d (%v), want %d", i+1, n, err, want)
+		}
+	}
+	var events, units int64
+	err := s.db.QueryRow(t.Context(), `SELECT count(*), sum((payload->'stock'->>'available')::int) FROM outbox`).Scan(&events, &units)
+	if err != nil || events != 10_000 || units != 50_000 {
+		t.Fatalf("%d events with %d units, %v", events, units, err)
+	}
+}
+
+// Paying and cancelling customers go through the same queue as new buyers.
+func TestReserveConfirmAndReleaseTogether(t *testing.T) {
+	s := newStore(t, time.Minute)
+	b := NewBatcher(t.Context(), s)
+	const units, buyers = 200, 600
+	sku := newSKU(t, s, units)
+
+	var sold, released atomic.Int64
+	var wg sync.WaitGroup
+	for i := range buyers {
+		spawn(&wg, func() {
+			r, err := b.Reserve(t.Context(), sku, ReserveRequest{UserID: "u", Qty: 1})
+			if errors.Is(err, ErrSoldOut) {
+				return
+			}
+			if err != nil {
+				t.Errorf("reserve: %v", err)
+				return
+			}
+			finish, count, want := b.Confirm, &sold, Confirmed
+			if i%4 == 0 {
+				finish, count, want = b.Release, &released, Released
+			}
+			var twice sync.WaitGroup // a repeat at the same moment must change nothing
+			for range 2 {
+				spawn(&twice, func() {
+					if got, err := finish(t.Context(), r.ID); err != nil || got.Status != want {
+						t.Errorf("finish gave %s, %v", got.Status, err)
+					}
+				})
+			}
+			twice.Wait()
+			count.Add(1)
+		})
+	}
+	wg.Wait()
+	if sold.Load()+released.Load() < units {
+		t.Errorf("only %d of %d units were ever held", sold.Load()+released.Load(), units)
+	}
+	wantStock(t, s, sku, units-sold.Load(), 0, sold.Load())
+}
+
+func TestCloseBatchAnswersEachReservationAlone(t *testing.T) {
+	s := newStore(t, time.Minute)
+	sku := newSKU(t, s, 5)
+	held, released := hold(t, s, sku, 2), hold(t, s, sku, 1)
+	if _, err := s.Release(t.Context(), released); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.CloseBatch(t.Context(), sku, Confirmed, []string{held, released, "rsv_unknown", held})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []error{nil, ErrReleased, ErrNotFound, nil} {
+		if !errors.Is(got[i].Err, want) {
+			t.Errorf("answer %d is %v, want %v", i, got[i].Err, want)
+		}
+	}
+	wantStock(t, s, sku, 3, 0, 2)
+}
