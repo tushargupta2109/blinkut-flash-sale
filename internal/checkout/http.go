@@ -1,7 +1,6 @@
 package checkout
 
 import (
-	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -71,14 +70,12 @@ func (s *Service) webhook(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusUnauthorized, "bad_signature", err.Error())
 		return
 	}
-	var in payments.Webhook
-	if err := json.Unmarshal(body, &in); err != nil || in.OrderID == "" ||
-		(in.Type != "payment.succeeded" && in.Type != "payment.failed") {
-		httpx.WriteError(w, http.StatusBadRequest, "bad_request",
-			"order_id and a type of payment.succeeded or payment.failed are required")
+	in, err := parseWebhook(body)
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", err.Error())
 		return
 	}
-	err = s.PaymentResult(r.Context(), in.OrderID, in.Type == "payment.succeeded", in.Amount)
+	err = s.PaymentResult(r.Context(), in.orderID, in.paid, in.amount)
 	s.reply(w, r, http.StatusOK, map[string]bool{"received": true}, err)
 }
 

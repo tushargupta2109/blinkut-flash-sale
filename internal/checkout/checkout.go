@@ -213,8 +213,9 @@ func (s *Service) newOrder(ctx context.Context, in Request) (Order, error) {
 }
 
 // PaymentResult handles a webhook. Webhooks can come twice, late or out of order,
-// so what we do depends on the order's status and not only on the message.
-func (s *Service) PaymentResult(ctx context.Context, orderID string, paid bool, amount int64) error {
+// so what we do depends on the order's status and not only on the message. The
+// amount is checked when the webhook has one.
+func (s *Service) PaymentResult(ctx context.Context, orderID string, paid bool, amount *int64) error {
 	o, err := scan(s.db.QueryRow(ctx, `SELECT `+columns+` FROM orders WHERE id = $1`, orderID))
 	if err != nil {
 		return err
@@ -223,7 +224,7 @@ func (s *Service) PaymentResult(ctx context.Context, orderID string, paid bool, 
 		_, err = s.move(ctx, orderID, Cancelling, "payment_declined", Created, AwaitingPayment)
 		return err
 	}
-	if amount != o.Amount {
+	if amount != nil && *amount != o.Amount {
 		return ErrAmountMismatch
 	}
 	moved, err := s.move(ctx, orderID, Paid, "", Created, AwaitingPayment)
