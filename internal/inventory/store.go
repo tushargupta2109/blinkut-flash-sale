@@ -6,13 +6,15 @@ import (
 	"context"
 	"crypto/rand"
 	_ "embed"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/outbox"
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/pg"
 )
 
 //go:embed schema.sql
@@ -79,16 +81,8 @@ func NewStore(db *pgxpool.Pool, ttl time.Duration) *Store {
 	return &Store{db: db, ttl: ttl}
 }
 
-// Migrate creates the tables. The lock stops two copies of the service that
-// start together from creating them at the same moment.
 func (s *Store) Migrate(ctx context.Context) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(820001)`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, schema)
-		return err
-	})
+	return pg.Migrate(ctx, s.db, schema, outbox.Schema)
 }
 
 // SetStock starts a product again with the given number of units. Open holds are
@@ -375,14 +369,9 @@ func saveStock(ctx context.Context, tx pgx.Tx, st Stock, reason string, ids []st
 	if err != nil {
 		return st, err
 	}
-	payload, err := json.Marshal(Event{
+	err = outbox.Add(ctx, tx, st.StoreID+":"+st.ProductID, Event{
 		ID: "evt_" + rand.Text(), Type: "stock.changed", Reason: reason,
 		Stock: st, ReservationIDs: ids, OccurredAt: time.Now().UTC(),
 	})
-	if err != nil {
-		return st, err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO outbox (event_key, payload) VALUES ($1, $2)`,
-		st.StoreID+":"+st.ProductID, payload)
 	return st, err
 }

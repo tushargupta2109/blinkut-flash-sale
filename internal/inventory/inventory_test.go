@@ -5,27 +5,17 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"os"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/pg/pgtest"
 )
 
 func newStore(t *testing.T, ttl time.Duration) *Store {
 	t.Helper()
-	url := os.Getenv("TEST_DATABASE_URL")
-	if url == "" {
-		t.Skip("TEST_DATABASE_URL is not set; run make test")
-	}
-	db, err := pgxpool.New(t.Context(), url)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(db.Close)
-	s := NewStore(db, ttl)
+	s := NewStore(pgtest.New(t), ttl)
 	if err := s.Migrate(t.Context()); err != nil {
 		t.Fatal(err)
 	}

@@ -27,14 +27,3 @@ CREATE TABLE IF NOT EXISTS reservations (
 
 -- Lets the expiry job find overdue holds without scanning old reservations.
 CREATE INDEX IF NOT EXISTS reservations_held ON reservations (expires_at) WHERE status = 'HELD';
-
--- Events saved in the same transaction as the change they describe.
-CREATE TABLE IF NOT EXISTS outbox (
-    id           bigint      GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    event_key    text        NOT NULL,
-    payload      jsonb       NOT NULL,
-    created_at   timestamptz NOT NULL DEFAULT now(),
-    published_at timestamptz
-);
-
-CREATE INDEX IF NOT EXISTS outbox_unpublished ON outbox (id) WHERE published_at IS NULL;

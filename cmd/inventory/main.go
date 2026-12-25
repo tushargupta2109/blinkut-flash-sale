@@ -3,81 +3,43 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
-	"net/http"
-	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/tushargupta2109/blinkut-flash-sale/internal/app"
 	"github.com/tushargupta2109/blinkut-flash-sale/internal/inventory"
 )
 
-func main() {
-	log := slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("service", "inventory")
-	if err := run(log); err != nil {
-		log.Error("stopped", "error", err)
-		os.Exit(1)
-	}
-}
+func main() { app.Main("inventory", run) }
 
-func run(log *slog.Logger) error {
-	dbURL, token := os.Getenv("INVENTORY_DATABASE_URL"), os.Getenv("INTERNAL_TOKEN")
-	if dbURL == "" || token == "" {
-		return errors.New("INVENTORY_DATABASE_URL and INTERNAL_TOKEN must be set")
-	}
-	addr := os.Getenv("INVENTORY_ADDR")
-	if addr == "" {
-		addr = ":8082"
-	}
-	ttl := 5 * time.Minute
-	if v := os.Getenv("RESERVATION_TTL"); v != "" {
-		var err error
-		if ttl, err = time.ParseDuration(v); err != nil || ttl <= 0 {
-			return fmt.Errorf("RESERVATION_TTL %q is not a positive duration", v)
-		}
+func run(ctx context.Context, log *slog.Logger) error {
+	var env app.Env
+	dbURL := env.Required("INVENTORY_DATABASE_URL")
+	token := env.Required("INTERNAL_TOKEN")
+	addr := env.String("INVENTORY_ADDR", ":8082")
+	ttl := env.Duration("RESERVATION_TTL", 5*time.Minute)
+	if env.Err != nil {
+		return env.Err
 	}
 
-	stop, cancelStop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer cancelStop()
 	// Workers outlive the stop signal, so requests already accepted get an answer.
 	work, cancelWork := context.WithCancel(context.Background())
 	defer cancelWork()
-
 	db, err := pgxpool.New(work, dbURL)
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	store := inventory.NewStore(db, ttl)
-	if err := store.Migrate(stop); err != nil {
+	if err := store.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 
-	go expireLoop(stop, store, log)
-
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           inventory.Handler(store, inventory.NewBatcher(work, store), token, log),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	failed := make(chan error, 1)
-	go func() { failed <- srv.ListenAndServe() }()
-	log.Info("listening", "addr", addr, "reservation_ttl", ttl.String())
-
-	select {
-	case err := <-failed:
-		return err
-	case <-stop.Done():
-	}
-	log.Info("shutting down")
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	return srv.Shutdown(ctx)
+	go expireLoop(ctx, store, log)
+	return app.Serve(ctx, addr, inventory.Handler(store, inventory.NewBatcher(work, store), token, log), log)
 }
 
 // expireLoop returns overdue holds to stock once a second.

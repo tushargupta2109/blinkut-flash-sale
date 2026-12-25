@@ -1,7 +1,7 @@
 -include .env
 export
 
-TEST_DB = postgres://blinkut:blinkut@localhost:5433/inventory_test?sslmode=disable
+TEST_DB = postgres://blinkut:blinkut@localhost:5433/postgres?sslmode=disable
 
 .PHONY: up down test inventory
 
@@ -11,8 +11,7 @@ up: ## start the local database
 down: ## stop it, keeping the data
 	docker compose down
 
-test: up ## run every test, against a separate test database
-	@docker compose exec -T postgres createdb -U blinkut inventory_test 2>/dev/null || true
+test: up ## run every test, each against its own empty database
 	TEST_DATABASE_URL="$(TEST_DB)" go test -race -count=1 ./...
 
 inventory: ## run the inventory service
