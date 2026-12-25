@@ -87,6 +87,28 @@ page views and 200 purchases per second. It could not start all of them: 1,458 i
 This test also found our worst problem. Before that fix, the p95 of a reserve was over 4
 seconds. See [ARCHITECTURE.md](ARCHITECTURE.md#never-selling-a-unit-twice).
 
+## Chaos test
+
+```sh
+python3 tests/chaos/chaos.py http://localhost    # on the machine that runs the system
+```
+
+It kills one part without warning while 60 people try to buy 40 units, and starts it again.
+Then it checks that exactly 40 were sold, every order was confirmed, every buyer got one
+message, and the product page is right. All six passed on a laptop:
+
+| Killed | Down for | All settled after its return |
+|---|---|---|
+| notifier | 5 s | 4.5 s |
+| catalog | 5 s | 4.5 s |
+| checkout | 5 s | 2.4 s |
+| inventory | 5 s | 7.3 s |
+| payments | 5 s | 2.6 s |
+| Redpanda | 8 s | 12.2 s |
+
+In the first run the notifier and the catalog needed 39 seconds, because the broker waited
+45 seconds before it gave up on a dead consumer. Now it waits 10.
+
 ## What is done
 
 | Feature | Status |
@@ -99,8 +121,8 @@ seconds. See [ARCHITECTURE.md](ARCHITECTURE.md#never-selling-a-unit-twice).
 | Metrics, logs, dashboard | Done |
 | Ops copilot, on the homepage and as an MCP server at `/mcp` | Done. Its answers written by Claude need an API key; without one it uses rules. |
 | Load test | Done on a laptop, not yet on the deployment |
-| Dead-letter queue | Bad events are kept. There is no tool to send them again yet. |
-| Chaos test | Tests crash a consumer and check that nothing is lost. There is no script for a live system yet. |
+| Dead-letter queue | Done, with a [tool](docs/events.md#dead-letters) to list events and send them again |
+| Chaos test | Done on a laptop, not yet on the deployment |
 | Nearest store, restock suggestions, Kubernetes | Not done |
 
 ## AI usage log

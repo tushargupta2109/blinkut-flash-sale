@@ -125,6 +125,14 @@ position only after the work is done. If an event fails, it is tried again and n
 skipped. Only an event that can never work goes to `dead-letters`. See
 [docs/events.md](docs/events.md).
 
+A consumer that crashes is noticed after 10 seconds, and then its work goes on. During
+that time selling continues, but product pages can be old.
+
+**Dead letters:** once the cause is fixed, `deadletters resend` sends the events again. It
+does not do this for stock events. Their topic keeps only the newest event of each product,
+so an old one at the end could replace the right numbers. For those it rebuilds the catalog,
+because the event is still in its topic.
+
 **Replay:** a stock event has the full numbers, so the catalog can be thrown away and built
 again from the topic. It does this by itself when Redis comes back empty.
 
