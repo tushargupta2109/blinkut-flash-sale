@@ -24,6 +24,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 	checkoutURL := env.Required("CHECKOUT_URL")
 	catalogURL := env.Required("CATALOG_URL")
 	notifierURL := env.Required("NOTIFIER_URL")
+	copilotURL := env.Required("COPILOT_URL")
 	addr := env.String("GATEWAY_ADDR", ":8080")
 	cfg := gateway.Config{
 		AuthSecret:  env.Required("AUTH_SECRET"),
@@ -42,6 +43,7 @@ func run(ctx context.Context, log *slog.Logger) error {
 		Checkout:  httpx.NewClient(checkoutURL, token, callTimeout),
 		Catalog:   httpx.NewClient(catalogURL, token, callTimeout),
 		Notifier:  httpx.NewClient(notifierURL, token, callTimeout),
+		Copilot:   httpx.NewClient(copilotURL, token, 90*time.Second),
 	}, cfg, log)
 	return app.Serve(ctx, addr, g.Handler(), log)
 }

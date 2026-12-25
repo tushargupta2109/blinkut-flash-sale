@@ -50,6 +50,7 @@ type Gateway struct {
 	checkout  *httpx.Client
 	catalog   *httpx.Client
 	notifier  *httpx.Client
+	copilot   *httpx.Client
 	log       *slog.Logger
 	users     *limiter
 	guests    *limiter
@@ -60,13 +61,13 @@ type Gateway struct {
 
 // Services are the clients for the services behind the gateway.
 type Services struct {
-	Inventory, Checkout, Catalog, Notifier *httpx.Client
+	Inventory, Checkout, Catalog, Notifier, Copilot *httpx.Client
 }
 
 func New(to Services, cfg Config, log *slog.Logger) *Gateway {
 	return &Gateway{
 		cfg: cfg, log: log,
-		inventory: to.Inventory, checkout: to.Checkout, catalog: to.Catalog, notifier: to.Notifier,
+		inventory: to.Inventory, checkout: to.Checkout, catalog: to.Catalog, notifier: to.Notifier, copilot: to.Copilot,
 		users:    newLimiter(cfg.UserRate, cfg.UserBurst),
 		guests:   newLimiter(cfg.GuestRate, cfg.GuestBurst),
 		reserves: make(chan struct{}, cfg.MaxReserves),
@@ -81,6 +82,8 @@ func (g *Gateway) Handler() http.Handler {
 	})
 	mux.HandleFunc("POST /api/auth/guest", g.guest)
 	mux.HandleFunc("GET /api/stores/{store}/products", g.products)
+	mux.HandleFunc("POST /api/ops/ask", g.user(g.ask))
+	mux.HandleFunc("POST /mcp", g.user(g.mcp))
 	mux.HandleFunc("GET /api/notifications", g.user(g.notifications))
 	mux.HandleFunc("GET /api/waiting-room/{ticket}", g.user(g.waitingPlace))
 	mux.HandleFunc("POST /api/cart/reserve", g.user(g.reserve))
@@ -245,6 +248,25 @@ func (g *Gateway) getOrder(w http.ResponseWriter, r *http.Request, userID string
 // products is open to everyone. It never touches inventory.
 func (g *Gateway) products(w http.ResponseWriter, r *http.Request) {
 	g.pass(w, r, g.catalog, "/internal/stores/"+url.PathEscape(r.PathValue("store"))+"/products", nil)
+}
+
+func (g *Gateway) ask(w http.ResponseWriter, r *http.Request, _ string) {
+	var in struct {
+		Question string `json:"question"`
+	}
+	if httpx.ReadJSON(w, r, &in) {
+		g.pass(w, r, g.copilot, "/internal/ask", in)
+	}
+}
+
+// mcp lets an AI assistant use the copilot's tools.
+func (g *Gateway) mcp(w http.ResponseWriter, r *http.Request, _ string) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64<<10))
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, "bad_request", "could not read the body")
+		return
+	}
+	g.send(w, r, g.copilot, "/internal/mcp", "Accept", body)
 }
 
 func (g *Gateway) notifications(w http.ResponseWriter, r *http.Request, userID string) {
