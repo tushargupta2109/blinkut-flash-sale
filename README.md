@@ -6,7 +6,7 @@ fresh stock.
 
 Built for India AI Open Round 2, Software Engineer (Backend), Scale.
 
-- **Live demo:** not deployed yet
+- **Live demo:** https://13-200-232-171.sslip.io, with its [dashboard](https://13-200-232-171.sslip.io/grafana/)
 - **How it works and why:** [ARCHITECTURE.md](ARCHITECTURE.md)
 - **API:** [openapi.yaml](internal/gateway/web/openapi.yaml), also at `/openapi.yaml` on the running app
 - **Events:** [docs/events.md](docs/events.md)
@@ -78,7 +78,18 @@ the answers are wrong, or if nothing was sold.
 |---|---|---|---|---|---|---|
 | Laptop, run 1 | 488 | 694 ms | 379 ms | 0% | 500 / 500 | 0 |
 | Laptop, run 2 | 517 | 267 ms | 138 ms | 0% | 500 / 500 | 0 |
-| Deployment | not run yet | | | | | |
+| **Deployment, 300/s asked** | **323** | **282 ms** | **315 ms** | **0%** | **500 / 500** | **0** |
+| Deployment, 600/s asked | 145 | 6.1 s | 6.8 s | 0.03% | 500 / 500 | 0 |
+| Deployment, 1,000/s asked | 228 | 5.9 s | 6.1 s | 0.04% | 500 / 500 | 0 |
+| Deployment, 3,000/s asked | 86 | 19.7 s | 19.1 s | 9% | 500 / 500 | 0 |
+
+The deployment is one small server with 2 shared processors and 4 GB. The tests came over the
+internet from a laptop, on 26 December 2026. At 300 requests per second it answers fast.
+Above that it gets slow, but it never oversells, and every order was confirmed.
+
+The limit there is the server's plan. It gives full processor speed only in short bursts. In
+the runs at 600 and 3,000 per second the cloud provider held back 65% to 83% of the processor
+time (`st` in `top`), and compiling on the server had used up part of the burst before.
 
 On the laptop, k6 and all 14 containers shared 2 processors and 4 GB. The test asks for 300
 page views and 200 purchases per second. It could not start all of them: 1,458 in run 1 and
@@ -95,16 +106,17 @@ python3 tests/chaos/chaos.py http://localhost    # on the machine that runs the 
 
 It kills one part without warning while 60 people try to buy 40 units, and starts it again.
 Then it checks that exactly 40 were sold, every order was confirmed, every buyer got one
-message, and the product page is right. All six passed on a laptop:
+message, and the product page is right. All six passed, on
+a laptop and on the deployment:
 
-| Killed | Down for | All settled after its return |
-|---|---|---|
-| notifier | 5 s | 4.5 s |
-| catalog | 5 s | 4.5 s |
-| checkout | 5 s | 2.4 s |
-| inventory | 5 s | 7.3 s |
-| payments | 5 s | 2.6 s |
-| Redpanda | 8 s | 12.2 s |
+| Killed | Down for | All settled after its return: laptop | Deployment |
+|---|---|---|---|
+| notifier | 5 s | 4.5 s | 6.2 s |
+| catalog | 5 s | 4.5 s | 2.5 s |
+| checkout | 5 s | 2.4 s | 12.0 s |
+| inventory | 5 s | 7.3 s | 7.5 s |
+| payments | 5 s | 2.6 s | 11.2 s |
+| Redpanda | 8 s | 12.2 s | 6.3 s |
 
 In the first run the notifier and the catalog needed 39 seconds, because the broker waited
 45 seconds before it gave up on a dead consumer. Now it waits 10.
@@ -120,9 +132,9 @@ In the first run the notifier and the catalog needed 39 seconds, because the bro
 | Rate limit, waiting room, load shedding, caching | Done |
 | Metrics, logs, dashboard | Done |
 | Ops copilot, on the homepage and as an MCP server at `/mcp` | Done. Its answers written by Claude need an API key; without one it uses rules. |
-| Load test | Done on a laptop, not yet on the deployment |
+| Load test | Done, on the deployment |
 | Dead-letter queue | Done, with a [tool](docs/events.md#dead-letters) to list events and send them again |
-| Chaos test | Done on a laptop, not yet on the deployment |
+| Chaos test | Done, on the deployment |
 | Nearest store | Done. `POST /api/cart/reserve-nearest`, or the button on a sold out product |
 | Restock suggestions | Done. `GET /api/ops/restock`, also on the homepage |
 | Kubernetes | Not done |

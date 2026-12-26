@@ -208,7 +208,8 @@ because nobody wants it. So for those we count only the time from the first to t
 
 ## What breaks first at 10 times the load
 
-1. **The single server.** All services share its processors. The gateway and catalog keep
+1. **The single server.** All services share its 2 processors, and the load test showed that
+   these are the first limit: above 300 requests per second, answers get slow. The gateway and catalog keep
    almost no state, so they would move out first.
 2. **Commits in Postgres.** Every batch waits for the disk. Stores are independent, so stock
    can be split over several databases by `store_id`.
