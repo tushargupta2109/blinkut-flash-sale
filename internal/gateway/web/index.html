@@ -13,8 +13,8 @@ main { max-width:960px; margin:0 auto; padding:32px 16px 64px; }
 h1 { margin:0; font-size:2rem; line-height:1.2; } h2 { margin:40px 0 12px; font-size:1.2rem; }
 p { margin:8px 0; color:var(--soft); max-width:65ch; } a { color:var(--go); }
 nav { display:flex; flex-wrap:wrap; gap:8px 20px; margin:16px 0 0; }
-form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-input { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 12px; min-width:0; }
+form { display:flex; flex-wrap:wrap; gap:8px; align-items:center; } form + form { margin-top:12px; }
+input, select { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 12px; min-width:0; }
 #question { flex:1 1 260px; }
 button { font:inherit; font-weight:600; color:var(--bg); background:var(--go); border:0; border-radius:8px; padding:8px 16px; cursor:pointer; }
 button:disabled { opacity:.45; cursor:default; }
@@ -37,6 +37,14 @@ pre { white-space:pre-wrap; overflow-wrap:anywhere; font:inherit; margin:12px 0 
 
   <h2>Shop</h2>
   <form id="pick"><label for="store">Store</label><input id="store" value="store-1" size="12"><button>Open</button></form>
+  <form><label for="scenario">When I pay, the payment</label>
+    <select id="scenario">
+      <option value="success">works</option>
+      <option value="decline">is declined</option>
+      <option value="no_answer">never gets an answer (takes 2 minutes)</option>
+      <option value="lost_webhook">works, but the message about it is lost (takes 2 minutes)</option>
+    </select></form>
+  <p>If a payment fails, the order is cancelled and the unit goes back on sale.</p>
   <div id="products" aria-live="polite"></div>
 
   <h2>Your orders</h2>
@@ -72,6 +80,7 @@ function el(tag, text, cls) {
 }
 
 let store = 'store-1';
+const names = {};
 async function showProducts() {
   const asked = store;
   const { status, body } = await api('GET', `/api/stores/${encodeURIComponent(asked)}/products`);
@@ -80,6 +89,7 @@ async function showProducts() {
   if (!body.products.length) return $('products').replaceChildren(el('p', 'This store has no products. Try store-1 to store-500.'));
   body.products.sort((a, b) => a.product_id.localeCompare(b.product_id, 'en', { numeric: true }));
   $('products').replaceChildren(...body.products.map(p => {
+    names[p.product_id] = p.name;
     const card = el('div', '', 'product');
     const buy = el('button', p.in_stock ? 'Buy one' : 'Buy from nearest store');
     buy.setAttribute('aria-label', buy.textContent + ': ' + p.name);
@@ -90,6 +100,7 @@ async function showProducts() {
 }
 
 async function order(storeID, p) {
+  const scenario = $('scenario').value;
   const line = el('li', '');
   const say = (text, cls) => line.replaceChildren(el('strong', p.name + ': '), el('span', text, cls));
   if (!$('orders').querySelector('strong')) $('orders').replaceChildren();
@@ -111,14 +122,14 @@ async function order(storeID, p) {
 
     const from = p.in_stock ? '' : ` from ${held.body.store_id}, ${held.body.distance_km.toFixed(1)} km away`;
     say(`held for you${from}, now paying`);
-    const paid = await api('POST', '/api/checkout', { reservation_id: held.body.reservation_id }, { 'Idempotency-Key': held.body.reservation_id });
+    const paid = await api('POST', '/api/checkout', { reservation_id: held.body.reservation_id, payment_scenario: scenario }, { 'Idempotency-Key': held.body.reservation_id });
     if (paid.status > 201) return say(paid.body.message, 'bad');
     for (let i = 0; i < 180; i++) {
       const { status, body } = await api('GET', '/api/orders/' + paid.body.id);
       const what = { CREATED: 'asking for the payment', AWAITING_PAYMENT: 'waiting for the payment', PAID: 'paid, confirming the stock',
-        CONFIRMED: 'confirmed', CANCELLING: 'cancelling', CANCELLED: 'cancelled, nothing was charged', REFUNDING: 'refunding', REFUNDED: 'refunded' }[body.status];
+        CONFIRMED: 'confirmed', CANCELLING: 'cancelling', CANCELLED: 'cancelled, nothing was charged, and the unit is back on sale', REFUNDING: 'refunding', REFUNDED: 'refunded' }[body.status];
       if (status === 200) say(`${what}${from} (${paid.body.id})`, body.status === 'CONFIRMED' ? 'good' : '');
-      if (['CONFIRMED', 'CANCELLED', 'REFUNDED'].includes(body.status)) return;
+      if (['CONFIRMED', 'CANCELLED', 'REFUNDED'].includes(body.status)) return showProducts();
       await sleep(1);
     }
   } catch { say('the connection failed; if a unit was held, it is released after 5 minutes', 'bad'); }
@@ -127,9 +138,10 @@ async function order(storeID, p) {
 async function showRestock() {
   const { status, body } = await api('GET', '/api/ops/restock');
   if (status !== 200) return;
-  const lines = body.suggestions.slice(0, 5).map(s => {
+  // Load and chaos tests use stores of their own, which nobody needs to restock.
+  const lines = body.suggestions.filter(s => /^store-\d+$/.test(s.store_id)).slice(0, 5).map(s => {
     const line = el('li', '');
-    line.append(el('strong', `${s.store_id}, ${s.product_id}: `),
+    line.append(el('strong', `${s.store_id}, ${names[s.product_id] || s.product_id}: `),
       `send ${s.suggested_units} units. ${s.available} left, selling ${s.sold_per_hour} an hour.`);
     return line;
   });
@@ -148,8 +160,7 @@ $('ask').onsubmit = async e => {
   } catch { $('answer').textContent = 'The connection failed. Please try again.'; }
   button.disabled = false;
 };
-showProducts().catch(() => {});
-showRestock().catch(() => {});
+showProducts().catch(() => {}).then(showRestock).catch(() => {});
 setInterval(() => { if (!document.hidden) showRestock().catch(() => {}); }, 15000);
 setInterval(() => { if (!document.hidden) showProducts().catch(() => {}); }, 3000);
 </script>
