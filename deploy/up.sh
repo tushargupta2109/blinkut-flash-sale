@@ -14,5 +14,6 @@ if [ ! -f .env ]; then
 		done >.env
 	echo "Made deploy/.env with new secrets. Set SITE_ADDRESS in it for HTTPS."
 fi
-docker compose up -d --build --remove-orphans
+docker compose build
+docker compose up -d --remove-orphans
 docker compose ps

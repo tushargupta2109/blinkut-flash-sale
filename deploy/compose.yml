@@ -1,10 +1,8 @@
 name: blinkut
 
 x-service: &service
-  image: blinkut:local
-  build:
-    context: ..
-    dockerfile: deploy/Dockerfile
+  image: blinkut:local # one image for all services, built by the gateway below
+  pull_policy: never
   restart: unless-stopped
   mem_limit: 256m
   logging: &logging
@@ -38,6 +36,9 @@ services:
 
   gateway:
     <<: *service
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
     command: ["/app/gateway"]
     environment:
       <<: *env

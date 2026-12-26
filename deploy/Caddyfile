@@ -4,6 +4,11 @@
 	}
 	redir /grafana /grafana/
 	handle {
-		reverse_proxy gateway:8080
+		reverse_proxy gateway:8080 {
+			transport http {
+				# The default of 32 means many new connections in a rush.
+				keepalive_idle_conns_per_host 512
+			}
+		}
 	}
 }
